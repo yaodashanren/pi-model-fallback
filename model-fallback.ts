@@ -420,11 +420,12 @@ export default async function (pi: ExtensionAPI) {
 						ctx.ui.notify(`自动激活：${cfg.autoActivate ? "ON" : "OFF"}`, "info");
 						return;
 					}
-					if (spec !== "on" && spec !== "off") {
+					const mode = spec.toLowerCase();
+					if (mode !== "on" && mode !== "off") {
 						ctx.ui.notify("用法：/fallback auto [on|off]", "warning");
 						return;
 					}
-					cfg.autoActivate = spec === "on";
+					cfg.autoActivate = mode === "on";
 					await saveConfig();
 					ctx.ui.notify(`自动激活已${cfg.autoActivate ? "开启" : "关闭"}`, "info");
 					if (cfg.autoActivate && !isOurVirtualModel(ctx.model)) {

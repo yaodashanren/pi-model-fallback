@@ -31,6 +31,8 @@ pi -e ./model-fallback.ts
 - 自动激活（默认开启）：在 `/model` 选择物理模型后，自动把它设为主模型并切回 `router/fallback`；新会话若当前不是虚拟模型也会自动切换。
 - 关闭自动激活：`/fallback auto off`。关闭后选择物理模型不会被切走，配置保持在 `model-fallback.json`。
 
+> 注意：自动激活开启时，重启或恢复会话若当前是物理模型，也会被自动切回 `router/fallback`。若希望保留物理模型，请先执行 `/fallback auto off`。
+
 `Ctrl+P` 循环切换物理模型时不会强制切回虚拟模型（避免在物理模型间循环卡死），仅提示可用 `/fallback use` 重新启用。
 
 ## 配置
@@ -87,7 +89,7 @@ pi -e ./model-fallback.ts
 
 ## 开发与测试
 
-需要 Node 22+（原生 TypeScript type stripping），无需安装依赖：
+需要 Node.js >= 22.19.0（原生 TypeScript type stripping），无需安装依赖：
 
 ```bash
 node --test test/*.test.ts

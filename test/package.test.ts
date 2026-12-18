@@ -13,6 +13,7 @@ test("package.json satisfies Pi Package and npm publication rules", async () => 
   assert.equal(pkg.peerDependencies["@earendil-works/pi-coding-agent"], "*");
   assert.equal(pkg.peerDependencies["@earendil-works/pi-ai"], "*");
   assert.equal(pkg.dependencies, undefined);
+  assert.equal(pkg.engines.node, ">=22.19.0");
   assert.ok(!pkg.files.includes("docs"));
   for (const required of ["model-fallback.ts", "fallback-core.ts", "README.md", "LICENSE", "CHANGELOG.md"]) {
     assert.ok(pkg.files.includes(required), `files missing ${required}`);

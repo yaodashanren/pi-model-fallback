@@ -4,6 +4,9 @@
   "description": "Fallback-chain model router for Pi",
   "type": "module",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "keywords": ["pi-package", "pi-extension", "model-fallback"],
   "files": ["model-fallback.ts", "fallback-core.ts", "README.md", "LICENSE", "CHANGELOG.md"],
   "pi": {

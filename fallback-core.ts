@@ -47,7 +47,7 @@ export function adoptPrimary(config: FallbackConfig, key: string): FallbackConfi
 	};
 }
 
-export type ModelSelectAction = "none" | "activate" | "adopt-and-activate";
+export type ModelSelectAction = "none" | "adopt-and-activate";
 
 export function modelSelectAction(input: {
 	autoActivate: boolean;

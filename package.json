@@ -1,0 +1,16 @@
+{
+  "name": "pi-model-fallback",
+  "version": "0.1.0",
+  "description": "Fallback-chain model router for Pi",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["pi-package", "pi-extension", "model-fallback"],
+  "files": ["model-fallback.ts", "fallback-core.ts", "README.md", "LICENSE", "CHANGELOG.md"],
+  "pi": {
+    "extensions": ["./model-fallback.ts"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-ai": "*"
+  }
+}

@@ -61,7 +61,8 @@ pi -e ./model-fallback.ts
 
 | 命令 | 说明 |
 | --- | --- |
-| `/fallback` 或 `/fallback status` | 查看回落链、凭证状态、自动激活开关与当前会话模型状态 |
+| `/fallback` | 打开交互式菜单（TUI/RPC 原生对话框），覆盖全部设置项；无 UI 环境时改为输出状态 |
+| `/fallback status` | 查看回落链、凭证状态、自动激活开关与当前会话模型状态 |
 | `/fallback primary <provider/model>` | 设置主模型 |
 | `/fallback add <provider/model>` | 添加备用模型 |
 | `/fallback rm <provider/model>` | 移除备用模型 |
@@ -72,6 +73,8 @@ pi -e ./model-fallback.ts
 | `/fallback auto [on\|off]` | 查看或开关自动激活 |
 | `/fallback reset` | 恢复默认配置 |
 
+在交互界面直接输入 `/fallback` 会打开主菜单：Status、Set primary model、Add fallback model、Remove fallback model、Set retries per model、Auto-activate 开关、Use router/fallback in this session、Set as default for new sessions、Reset to defaults、Close。选择模型用方向键；重试次数用输入框并校验正整数；默认与重置前有确认框。操作完成后自动回到主菜单，选择 Close 或按 Esc 退出。上述子命令仍保留作为快捷方式。
+
 ## 路由行为
 
 - 新用户消息：清空计数，从主模型开始（优先带凭证的候选；本机没有任何配置模型时退回上一个成功模型或首个可用模型）。
@@ -81,7 +84,7 @@ pi -e ./model-fallback.ts
 
 ## 前提与故障排查
 
-- 至少一个配置模型（或可用模型）需要有 provider 凭证，否则路由会报 `没有可用模型：请检查 /fallback 配置与 provider 凭证`。
+- 至少一个配置模型（或可用模型）需要有 provider 凭证，否则路由会报 `No available models: check /fallback configuration and provider credentials`。
 - 虚拟模型未注册：执行 `pi -e ./model-fallback.ts --list-models router` 应看到 `router/fallback`。
 - 自动切换失败（缺少凭证或虚拟模型未注册）：会收到错误通知；此时可先配置 provider 凭证再执行 `/fallback use`。
 - 如果希望 `/model` 选择物理模型时不被切走，执行 `/fallback auto off`。

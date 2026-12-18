@@ -156,6 +156,181 @@ async function applyAsDefault(): Promise<string> {
 	return `Default model for new sessions set to ${FULL_ID} (previous settings.json backed up to settings.json.bak-model-fallback; restart pi to apply)`;
 }
 
+function availableModelIds(ctx: ExtensionContext): string[] {
+	return ctx.modelRegistry.getAvailable().map(modelKey).sort();
+}
+
+async function setPrimaryInConfig(ctx: ExtensionContext, key: string): Promise<void> {
+	cfg.primary = key;
+	cfg.fallbacks = cfg.fallbacks.filter((f) => f !== key);
+	await saveConfig();
+	ctx.ui.notify(`Primary model set to ${cfg.primary}`, "info");
+}
+
+async function addFallbackToConfig(ctx: ExtensionContext, key: string): Promise<void> {
+	cfg.fallbacks.push(key);
+	await saveConfig();
+	ctx.ui.notify(`Added fallback model ${key}`, "info");
+}
+
+async function removeFallbackFromConfig(ctx: ExtensionContext, key: string): Promise<boolean> {
+	const before = cfg.fallbacks.length;
+	cfg.fallbacks = cfg.fallbacks.filter((f) => f !== key);
+	if (cfg.fallbacks.length === before) return false;
+	await saveConfig();
+	ctx.ui.notify(`Removed fallback model ${key}`, "info");
+	return true;
+}
+
+async function useVirtualModel(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
+	const model = ctx.modelRegistry.find(PROVIDER, ID);
+	if (!model) {
+		ctx.ui.notify("Virtual model router/fallback is not registered", "error");
+		return;
+	}
+	const ok = await pi.setModel(model);
+	ctx.ui.notify(ok ? `Current session switched to ${FULL_ID}` : `Failed to switch to ${FULL_ID} (missing credentials?)`, ok ? "info" : "error");
+}
+
+async function setAutoActivate(pi: ExtensionAPI, ctx: ExtensionContext, enabled: boolean): Promise<void> {
+	cfg.autoActivate = enabled;
+	await saveConfig();
+	ctx.ui.notify(`Auto-activate ${enabled ? "enabled" : "disabled"}`, "info");
+	if (enabled && !isOurVirtualModel(ctx.model)) {
+		await maybeActivateVirtual(pi, ctx, { adoptPrimary: false });
+	}
+}
+
+const MENU_STATUS = "Status";
+const MENU_PRIMARY = "Set primary model…";
+const MENU_ADD = "Add fallback model…";
+const MENU_REMOVE = "Remove fallback model…";
+const MENU_TRIES = "Set retries per model…";
+const MENU_USE = "Use router/fallback in this session";
+const MENU_DEFAULT = "Set as default for new sessions";
+const MENU_RESET = "Reset to defaults";
+const MENU_CLOSE = "Close";
+
+function menuAutoLabel(): string {
+	return `Auto-activate: ${cfg.autoActivate ? "ON" : "OFF"}`;
+}
+
+function menuOptions(): string[] {
+	return [
+		MENU_STATUS,
+		MENU_PRIMARY,
+		MENU_ADD,
+		MENU_REMOVE,
+		MENU_TRIES,
+		menuAutoLabel(),
+		MENU_USE,
+		MENU_DEFAULT,
+		MENU_RESET,
+		MENU_CLOSE,
+	];
+}
+
+/** `/fallback` 无参数时的交互主菜单；所有操作复用子命令的底层逻辑 */
+async function runFallbackMenu(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
+	while (true) {
+		const choice = await ctx.ui.select(`Fallback settings — ${menuAutoLabel()}`, menuOptions());
+		if (!choice || choice === MENU_CLOSE) return;
+
+		switch (choice) {
+			case MENU_STATUS:
+				ctx.ui.notify(statusText(ctx), "info");
+				continue;
+
+			case MENU_PRIMARY: {
+				const choices = availableModelIds(ctx);
+				if (choices.length === 0) {
+					ctx.ui.notify("No models with configured credentials are available", "error");
+					continue;
+				}
+				const picked = await ctx.ui.select(`Select primary model (current: ${cfg.primary})`, choices);
+				if (!picked) continue;
+				await setPrimaryInConfig(ctx, picked);
+				continue;
+			}
+
+			case MENU_ADD: {
+				const choices = availableModelIds(ctx).filter(
+					(id) => id !== cfg.primary && !cfg.fallbacks.includes(id),
+				);
+				if (choices.length === 0) {
+					ctx.ui.notify("No other models with configured credentials are available to add", "warning");
+					continue;
+				}
+				const picked = await ctx.ui.select("Select a fallback model to add", choices);
+				if (!picked) continue;
+				await addFallbackToConfig(ctx, picked);
+				continue;
+			}
+
+			case MENU_REMOVE: {
+				if (cfg.fallbacks.length === 0) {
+					ctx.ui.notify("No fallback models to remove", "info");
+					continue;
+				}
+				const picked = await ctx.ui.select("Select a fallback model to remove", [...cfg.fallbacks]);
+				if (!picked) continue;
+				await removeFallbackFromConfig(ctx, picked);
+				continue;
+			}
+
+			case MENU_TRIES: {
+				const value = await ctx.ui.input("Retries per model (integer >= 1)", String(cfg.triesPerModel));
+				if (value === undefined) continue;
+				const trimmed = value.trim();
+				const parsed = Number(trimmed);
+				if (!trimmed || !Number.isInteger(parsed) || parsed < 1) {
+					ctx.ui.notify("Retries per model must be an integer >= 1", "warning");
+					continue;
+				}
+				cfg.triesPerModel = parsed;
+				await saveConfig();
+				ctx.ui.notify(`Retry limit per model: ${cfg.triesPerModel}; moving to the next model after that`, "info");
+				continue;
+			}
+
+			case "Auto-activate: ON":
+			case "Auto-activate: OFF":
+				await setAutoActivate(pi, ctx, !cfg.autoActivate);
+				continue;
+
+			case MENU_USE:
+				await useVirtualModel(pi, ctx);
+				continue;
+
+			case MENU_DEFAULT: {
+				const ok = await ctx.ui.confirm(
+					"Set default model",
+					`Set ${FULL_ID} as the default model for new sessions? Previous settings.json will be backed up.`,
+				);
+				if (!ok) continue;
+				try {
+					ctx.ui.notify(await applyAsDefault(), "info");
+				} catch (error) {
+					ctx.ui.notify(`Failed to write settings.json: ${String(error)}`, "error");
+				}
+				continue;
+			}
+
+			case MENU_RESET: {
+				const ok = await ctx.ui.confirm(
+					"Reset fallback settings",
+					"Restore the default fallback chain and retry settings?",
+				);
+				if (!ok) continue;
+				cfg = normalizeConfig(DEFAULT_CONFIG);
+				await saveConfig();
+				ctx.ui.notify(`Default fallback chain restored:\n${statusText(ctx)}`, "info");
+				continue;
+			}
+		}
+	}
+}
+
 export default async function (pi: ExtensionAPI) {
 	await loadConfig();
 
@@ -251,7 +426,7 @@ export default async function (pi: ExtensionAPI) {
 
 	pi.registerCommand("fallback", {
 		description:
-			"Configure fallback chain: status / primary <m> / add <m> / rm <m> / tries <n> / pick / use / default / auto [on|off] / reset",
+			"Configure fallback: /fallback opens menu; subcommands: status / primary <m> / add <m> / rm <m> / tries <n> / pick / use / default / auto [on|off] / reset",
 		getArgumentCompletions: (prefix: string) => {
 			const subcommands = [
 				"status",
@@ -289,12 +464,19 @@ export default async function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			await loadConfig();
 			const input = args.trim();
+			if (!input) {
+				if (ctx.hasUI) {
+					await runFallbackMenu(pi, ctx);
+				} else {
+					ctx.ui.notify(statusText(ctx), "info");
+				}
+				return;
+			}
 			const [sub = "status", ...rest] = input.split(/\s+/);
 			const spec = rest.join(" ").trim();
 
 			switch (sub) {
 				case "status":
-				case "":
 					ctx.ui.notify(statusText(ctx), "info");
 					return;
 
@@ -309,10 +491,7 @@ export default async function (pi: ExtensionAPI) {
 						ctx.ui.notify(`Model ${spec} not found; run /fallback status to see current configuration`, "error");
 						return;
 					}
-					cfg.primary = modelKey(model);
-					cfg.fallbacks = cfg.fallbacks.filter((f) => f !== cfg.primary);
-					await saveConfig();
-					ctx.ui.notify(`Primary model set to ${cfg.primary}`, "info");
+					await setPrimaryInConfig(ctx, modelKey(model));
 					return;
 				}
 
@@ -332,9 +511,7 @@ export default async function (pi: ExtensionAPI) {
 						ctx.ui.notify(`${key} is already in the fallback chain`, "info");
 						return;
 					}
-					cfg.fallbacks.push(key);
-					await saveConfig();
-					ctx.ui.notify(`Added fallback model ${key}`, "info");
+					await addFallbackToConfig(ctx, key);
 					return;
 				}
 
@@ -346,14 +523,10 @@ export default async function (pi: ExtensionAPI) {
 					}
 					const model = resolveModel(ctx.modelRegistry, spec);
 					const key = model ? modelKey(model) : spec;
-					const before = cfg.fallbacks.length;
-					cfg.fallbacks = cfg.fallbacks.filter((f) => f !== key);
-					if (cfg.fallbacks.length === before) {
+					if (!(await removeFallbackFromConfig(ctx, key))) {
 						ctx.ui.notify(`${key} is not in the fallback list`, "warning");
 						return;
 					}
-					await saveConfig();
-					ctx.ui.notify(`Removed fallback model ${key}`, "info");
 					return;
 				}
 
@@ -395,16 +568,9 @@ export default async function (pi: ExtensionAPI) {
 					return;
 				}
 
-				case "use": {
-					const model = ctx.modelRegistry.find(PROVIDER, ID);
-					if (!model) {
-						ctx.ui.notify("Virtual model router/fallback is not registered", "error");
-						return;
-					}
-					const ok = await pi.setModel(model);
-					ctx.ui.notify(ok ? `Current session switched to ${FULL_ID}` : `Failed to switch to ${FULL_ID} (missing credentials?)`, ok ? "info" : "error");
+				case "use":
+					await useVirtualModel(pi, ctx);
 					return;
-				}
 
 				case "default": {
 					try {
@@ -425,12 +591,7 @@ export default async function (pi: ExtensionAPI) {
 						ctx.ui.notify("Usage: /fallback auto [on|off]", "warning");
 						return;
 					}
-					cfg.autoActivate = mode === "on";
-					await saveConfig();
-					ctx.ui.notify(`Auto-activate ${cfg.autoActivate ? "enabled" : "disabled"}`, "info");
-					if (cfg.autoActivate && !isOurVirtualModel(ctx.model)) {
-						await maybeActivateVirtual(pi, ctx, { adoptPrimary: false });
-					}
+					await setAutoActivate(pi, ctx, mode === "on");
 					return;
 				}
 

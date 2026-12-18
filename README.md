@@ -4,7 +4,13 @@ Pi 的模型回落（fallback）扩展：注册虚拟模型 `router/fallback`，
 
 ## 安装
 
-从 npm 安装为 Pi Package：
+从 GitHub 安装为 Pi Package：
+
+```bash
+pi install git:github.com/yaodashanren/pi-model-fallback
+```
+
+从 npm 安装（发布到 npm 后可用）：
 
 ```bash
 pi install npm:pi-model-fallback
@@ -99,6 +105,11 @@ pi -e ./model-fallback.ts
 - 底部状态栏模型名不更新：确认当前 Pi 为交互界面，且扩展已随会话加载；状态栏 key 为 `model-fallback`。
 - 如果希望 `/model` 选择物理模型时不被切走，执行 `/fallback auto off`。
 - `session_start` 自动切换不会把当前物理模型写入配置；只有 `/model` 手动选择物理模型才会更新 `primary`。
+
+## 作者
+
+- [yaodashanren](https://github.com/yaodashanren)
+- 仓库：[yaodashanren/pi-model-fallback](https://github.com/yaodashanren/pi-model-fallback)
 
 ## 开发与测试
 

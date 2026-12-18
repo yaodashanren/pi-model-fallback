@@ -4,6 +4,18 @@
   "description": "Fallback-chain model router for Pi",
   "type": "module",
   "license": "MIT",
+  "author": {
+    "name": "yaodashanren",
+    "url": "https://github.com/yaodashanren"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yaodashanren/pi-model-fallback.git"
+  },
+  "homepage": "https://github.com/yaodashanren/pi-model-fallback#readme",
+  "bugs": {
+    "url": "https://github.com/yaodashanren/pi-model-fallback/issues"
+  },
   "engines": {
     "node": ">=22.19.0"
   },

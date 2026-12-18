@@ -1,0 +1,381 @@
+/**
+ * model-fallback — 主模型失败时自动回落到备用模型。
+ *
+ * 注册一个虚拟模型 `router/fallback`，它按链 `primary -> fallbacks...` 派发每个请求：
+ *  - 用户新消息：从主模型开始
+ *  - 工具续写 (continuation)：沿用上一轮成功的模型，保住 prompt cache
+ *  - 自动重试 (retry)：同一模型失败 triesPerModel 次后切到下一个，一圈都试过则从头开始
+ *  - direct（压缩摘要等）：优用主模型，无凭证时退回上一个成功模型
+ *
+ * 配置存于 <agent-dir>/model-fallback.json，用 `/fallback` 命令管理。
+ */
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+	getAgentDir,
+	type ExtensionAPI,
+	type ExtensionCommandContext,
+	type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+
+type AnyModel = Model<Api>;
+
+const PROVIDER = "router";
+const ID = "fallback";
+const FULL_ID = `${PROVIDER}/${ID}`;
+
+interface FallbackConfig {
+	/** 主模型，形如 "provider/model-id" */
+	primary: string;
+	/** 备用模型，按顺序回落 */
+	fallbacks: string[];
+	/** 同一模型最多尝试几次后才换下一个（1 = 首次失败就换） */
+	triesPerModel: number;
+}
+
+const DEFAULTS: FallbackConfig = {
+	primary: "opencode-go/deepseek-v4.1-flash",
+	fallbacks: ["zai-coding-cn/glm-5.3-flash"],
+	triesPerModel: 1,
+};
+
+const CONFIG_PATH = join(getAgentDir(), "model-fallback.json");
+
+let cfg: FallbackConfig = { ...DEFAULTS, fallbacks: [...DEFAULTS.fallbacks] };
+/** session_start 时刷新的可选模型列表，供命令补全 */
+let knownModelIds: string[] = [];
+
+function normalize(raw: unknown): FallbackConfig {
+	const input = (raw ?? {}) as Partial<FallbackConfig>;
+	const fallbacks = Array.isArray(input.fallbacks)
+		? input.fallbacks.filter((x): x is string => typeof x === "string" && x.length > 0)
+		: [...DEFAULTS.fallbacks];
+	const tries = Number(input.triesPerModel);
+	return {
+		primary: typeof input.primary === "string" && input.primary ? input.primary : DEFAULTS.primary,
+		fallbacks,
+		triesPerModel: Number.isFinite(tries) && tries >= 1 ? Math.floor(tries) : DEFAULTS.triesPerModel,
+	};
+}
+
+async function loadConfig(): Promise<FallbackConfig> {
+	try {
+		cfg = normalize(JSON.parse(await readFile(CONFIG_PATH, "utf8")));
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ENOENT") {
+			console.error(`[model-fallback] 读取 ${CONFIG_PATH} 失败，使用默认配置：${String(error)}`);
+		}
+		cfg = normalize(DEFAULTS);
+	}
+	return cfg;
+}
+
+async function saveConfig(): Promise<void> {
+	await writeFile(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+}
+
+const modelKey = (model: { provider: string; id: string }) => `${model.provider}/${model.id}`;
+
+/** 把 "provider/model" 或唯一的裸 model id 解析成目录里的模型 */
+function resolveModel(registry: ExtensionContext["modelRegistry"], spec: string): AnyModel | undefined {
+	const trimmed = spec.trim();
+	const slash = trimmed.indexOf("/");
+	if (slash > 0) {
+		return registry.find(trimmed.slice(0, slash), trimmed.slice(slash + 1));
+	}
+	const matches = registry.getAll().filter((m) => m.id === trimmed);
+	if (matches.length === 1) return matches[0];
+	const authed = matches.filter((m) => registry.hasConfiguredAuth(m));
+	return authed.length === 1 ? authed[0] : undefined;
+}
+
+function chainOf(config: FallbackConfig): string[] {
+	const out: string[] = [];
+	if (config.primary) out.push(config.primary);
+	for (const f of config.fallbacks) if (f && !out.includes(f)) out.push(f);
+	return out;
+}
+
+function describe(registry: ExtensionContext["modelRegistry"], spec: string): string {
+	const model = resolveModel(registry, spec);
+	if (!model) return `${spec} (不在模型目录)`;
+	const auth = registry.hasConfiguredAuth(model) ? "可用" : "无凭证";
+	return `${modelKey(model)} (${auth})`;
+}
+
+function statusText(ctx: ExtensionContext): string {
+	const registry = ctx.modelRegistry;
+	const lines = [`回落链 (triesPerModel=${cfg.triesPerModel})`];
+	lines.push(`  1. 主模型   ${describe(registry, cfg.primary)}`);
+	if (cfg.fallbacks.length === 0) lines.push("  备用模型   (无)");
+	cfg.fallbacks.forEach((f, i) => lines.push(`  ${i + 2}. 备用     ${describe(registry, f)}`));
+	lines.push(`当前会话模型：${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "(无)"}`);
+	lines.push(`配置：${CONFIG_PATH}`);
+	return lines.join("\n");
+}
+
+interface RouterState {
+	attempts: Record<string, number>;
+}
+
+/** 从当前会话模型是否就是我们注册的虚拟模型 */
+const isOurVirtualModel = (model: { provider: string; id: string } | undefined) =>
+	!!model && model.provider === PROVIDER && model.id === ID;
+
+/** 保持原文件风格：单行文件继续单行，多行文件用 2 空格缩进 */
+function formatJson(value: unknown, original: string): string {
+	const compact = !original.includes("\n");
+	if (compact) return JSON.stringify(value);
+	return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+async function applyAsDefault(ctx: ExtensionCommandContext): Promise<string> {
+	const settingsPath = join(getAgentDir(), "settings.json");
+	const raw = await readFile(settingsPath, "utf8");
+	const settings = JSON.parse(raw) as Record<string, unknown>;
+	await writeFile(`${settingsPath}.bak-model-fallback`, raw, "utf8");
+	settings.defaultProvider = PROVIDER;
+	settings.defaultModel = ID;
+	const enabled = settings.enabledModels;
+	if (Array.isArray(enabled) && enabled.length > 0 && !enabled.includes(FULL_ID)) {
+		enabled.push(FULL_ID);
+	}
+	await writeFile(settingsPath, formatJson(settings, raw), "utf8");
+	return `新会话默认模型已设为 ${FULL_ID}（原 settings.json 备份为 settings.json.bak-model-fallback，重启 pi 生效）`;
+}
+
+export default async function (pi: ExtensionAPI) {
+	await loadConfig();
+
+	pi.registerVirtualModel<RouterState>({
+		provider: PROVIDER,
+		id: ID,
+		name: "Fallback chain",
+		thinkingLevels: ["off", "minimal", "low", "medium", "high"] as ModelThinkingLevel[],
+		route(request, ctx) {
+			const registry = ctx.modelRegistry;
+			const level = request.thinkingLevel;
+			const resolved = chainOf(cfg)
+				.map((spec) => resolveModel(registry, spec))
+				.filter((m): m is AnyModel => !!m);
+			const usable = resolved.filter((m) => registry.hasConfiguredAuth(m));
+			// 端口迁移友好：本机没有配置里的任何模型时，退回上一个成功模型或第一个可用模型
+			const candidates =
+				usable.length > 0
+					? usable
+					: resolved.length > 0
+						? resolved
+						: [request.previous?.model, registry.getAvailable()[0]].filter(
+								(m): m is AnyModel => !!m,
+							);
+			const primary = candidates[0];
+			const previous = request.previous?.model;
+
+			const pick = (model: AnyModel | undefined, state?: RouterState) => {
+				if (!model) throw new Error("没有可用模型：请检查 /fallback 配置与 provider 凭证");
+				return { model, thinkingLevel: request.thinkingLevel, ...(state ? { state } : {}) };
+			};
+
+			// 新一轮用户消息：清空计数，从主模型开始
+			if (request.reason === "user") {
+				return pick(primary, { attempts: {} });
+			}
+
+			// 压缩摘要等非对话请求：不计状态
+			if (request.reason === "direct") {
+				return pick(primary ?? previous);
+			}
+
+			// 工具续写：沿用上一轮成功模型，保住 prompt cache
+			if (request.reason === "continuation") {
+				return pick(previous ?? primary, { attempts: { ...(request.state?.attempts ?? {}) } });
+			}
+
+			// 重试：累加失败计数，找第一个还没用满次数的候选
+			let attempts: Record<string, number> = { ...(request.state?.attempts ?? {}) };
+			const failed = request.failed?.model;
+			if (failed) {
+				const key = modelKey(failed);
+				attempts[key] = (attempts[key] ?? 0) + 1;
+			}
+			const next = candidates.find((m) => (attempts[modelKey(m)] ?? 0) < cfg.triesPerModel);
+			if (next) return pick(next, { attempts });
+			// 一轮都试过了：重置计数，再从头来
+			attempts = {};
+			return pick(primary, { attempts });
+		},
+	});
+
+	pi.on("session_start", async (_event, ctx) => {
+		await loadConfig();
+		knownModelIds = ctx.modelRegistry
+			.getAvailable()
+			.map((m) => modelKey(m))
+			.sort();
+		if (isOurVirtualModel(ctx.model) && !ctx.modelRegistry.find(PROVIDER, ID)) {
+			ctx.ui.notify("model-fallback: 虚拟模型未注册成功", "warning");
+		}
+	});
+
+	pi.registerCommand("fallback", {
+		description: "配置模型回落链：status / primary <m> / add <m> / rm <m> / tries <n> / pick / use / default / reset",
+		getArgumentCompletions: (prefix: string) => {
+			const subcommands = ["status", "primary", "add", "rm", "tries", "pick", "use", "default", "reset"];
+			const head = prefix.trimEnd();
+			if (head.includes(" ")) {
+				const items = knownModelIds
+					.filter((id) => id.startsWith(head.slice(head.indexOf(" ") + 1).trim()))
+					.map((id) => ({ value: id, label: id }));
+				return items.length > 0 ? items : null;
+			}
+			if (head === "rm" || head === "primary" || head === "add") {
+				const items = knownModelIds.map((id) => ({ value: `${head} ${id}`, label: id }));
+				return [{ value: `${head} `, label: head }, ...items];
+			}
+			const items = subcommands.filter((s) => s.startsWith(head)).map((s) => ({ value: s, label: s }));
+			return items.length > 0 ? items : null;
+		},
+		handler: async (args, ctx) => {
+			await loadConfig();
+			const input = args.trim();
+			const [sub = "status", ...rest] = input.split(/\s+/);
+			const spec = rest.join(" ").trim();
+
+			switch (sub) {
+				case "status":
+				case "":
+					ctx.ui.notify(statusText(ctx), "info");
+					return;
+
+				case "primary":
+				case "set": {
+					if (!spec) {
+						ctx.ui.notify(`用法：/fallback primary <provider/model>\n当前：${cfg.primary}`, "warning");
+						return;
+					}
+					const model = resolveModel(ctx.modelRegistry, spec);
+					if (!model) {
+						ctx.ui.notify(`找不到模型 ${spec}，可用 /fallback status 查看现有配置`, "error");
+						return;
+					}
+					cfg.primary = modelKey(model);
+					cfg.fallbacks = cfg.fallbacks.filter((f) => f !== cfg.primary);
+					await saveConfig();
+					ctx.ui.notify(`主模型已设为 ${cfg.primary}`, "info");
+					return;
+				}
+
+				case "add":
+				case "fallback": {
+					if (!spec) {
+						ctx.ui.notify("用法：/fallback add <provider/model>", "warning");
+						return;
+					}
+					const model = resolveModel(ctx.modelRegistry, spec);
+					if (!model) {
+						ctx.ui.notify(`找不到模型 ${spec}`, "error");
+						return;
+					}
+					const key = modelKey(model);
+					if (key === cfg.primary || cfg.fallbacks.includes(key)) {
+						ctx.ui.notify(`${key} 已在回落链中`, "info");
+						return;
+					}
+					cfg.fallbacks.push(key);
+					await saveConfig();
+					ctx.ui.notify(`已加入备用模型 ${key}`, "info");
+					return;
+				}
+
+				case "rm":
+				case "remove": {
+					if (!spec) {
+						ctx.ui.notify("用法：/fallback rm <provider/model>", "warning");
+						return;
+					}
+					const model = resolveModel(ctx.modelRegistry, spec);
+					const key = model ? modelKey(model) : spec;
+					const before = cfg.fallbacks.length;
+					cfg.fallbacks = cfg.fallbacks.filter((f) => f !== key);
+					if (cfg.fallbacks.length === before) {
+						ctx.ui.notify(`${key} 不在备用列表中`, "warning");
+						return;
+					}
+					await saveConfig();
+					ctx.ui.notify(`已移除备用模型 ${key}`, "info");
+					return;
+				}
+
+				case "tries": {
+					const value = Number(spec);
+					if (!Number.isFinite(value) || value < 1) {
+						ctx.ui.notify(`用法：/fallback tries <次数>=1\n当前：${cfg.triesPerModel}`, "warning");
+						return;
+					}
+					cfg.triesPerModel = Math.floor(value);
+					await saveConfig();
+					ctx.ui.notify(`同一模型重试上限：${cfg.triesPerModel} 次，之后换下一个`, "info");
+					return;
+				}
+
+				case "pick": {
+					const target = rest[0] === "add" || rest[0] === "fallback" ? "add" : "primary";
+					const choices = ctx.modelRegistry
+						.getAvailable()
+						.map(modelKey)
+						.sort();
+					if (choices.length === 0) {
+						ctx.ui.notify("没有带凭证的模型可选", "error");
+						return;
+					}
+					const picked = await ctx.ui.select(
+						target === "add" ? "选择要加入回落链的备用模型" : "选择主模型",
+						choices,
+					);
+					if (!picked) return;
+					if (target === "add") {
+						if (picked !== cfg.primary && !cfg.fallbacks.includes(picked)) cfg.fallbacks.push(picked);
+					} else {
+						cfg.primary = picked;
+						cfg.fallbacks = cfg.fallbacks.filter((f) => f !== picked);
+					}
+					await saveConfig();
+					ctx.ui.notify(`已更新回落链：\n${statusText(ctx)}`, "info");
+					return;
+				}
+
+				case "use": {
+					const model = ctx.modelRegistry.find(PROVIDER, ID);
+					if (!model) {
+						ctx.ui.notify("虚拟模型 router/fallback 未注册", "error");
+						return;
+					}
+					const ok = await pi.setModel(model);
+					ctx.ui.notify(ok ? `当前会话已切到 ${FULL_ID}` : `切换到 ${FULL_ID} 失败（缺少凭证？）`, ok ? "info" : "error");
+					return;
+				}
+
+				case "default": {
+					try {
+						ctx.ui.notify(await applyAsDefault(ctx), "info");
+					} catch (error) {
+						ctx.ui.notify(`写入 settings.json 失败：${String(error)}`, "error");
+					}
+					return;
+				}
+
+				case "reset": {
+					cfg = normalize(DEFAULTS);
+					await saveConfig();
+					ctx.ui.notify(`已恢复默认回落链：\n${statusText(ctx)}`, "info");
+					return;
+				}
+
+				default:
+					ctx.ui.notify(`未知子命令 ${sub}，可用：status / primary / add / rm / tries / pick / use / default / reset`, "warning");
+			}
+		},
+	});
+}

@@ -14,7 +14,6 @@ import { join } from "node:path";
 import {
 	getAgentDir,
 	type ExtensionAPI,
-	type ExtensionCommandContext,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -23,6 +22,9 @@ import {
 	normalizeConfig,
 	modelKey,
 	chainOf,
+	adoptPrimary,
+	modelSelectAction,
+	shouldActivateOnStart,
 	type FallbackConfig,
 } from "./fallback-core.ts";
 
@@ -37,6 +39,8 @@ const CONFIG_PATH = join(getAgentDir(), "model-fallback.json");
 let cfg: FallbackConfig = { ...DEFAULT_CONFIG, fallbacks: [...DEFAULT_CONFIG.fallbacks] };
 /** session_start 时刷新的可选模型列表，供命令补全 */
 let knownModelIds: string[] = [];
+/** 防止 pi.setModel() 触发的 model_select 再次自动切换 */
+let switchingToVirtual = false;
 
 async function loadConfig(): Promise<FallbackConfig> {
 	try {
@@ -78,10 +82,13 @@ function describe(registry: ExtensionContext["modelRegistry"], spec: string): st
 function statusText(ctx: ExtensionContext): string {
 	const registry = ctx.modelRegistry;
 	const lines = [`回落链 (triesPerModel=${cfg.triesPerModel})`];
+	lines.push(`自动激活：${cfg.autoActivate ? "ON" : "OFF"}`);
 	lines.push(`  1. 主模型   ${describe(registry, cfg.primary)}`);
 	if (cfg.fallbacks.length === 0) lines.push("  备用模型   (无)");
 	cfg.fallbacks.forEach((f, i) => lines.push(`  ${i + 2}. 备用     ${describe(registry, f)}`));
-	lines.push(`当前会话模型：${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "(无)"}`);
+	const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "(无)";
+	const state = ctx.model ? (isOurVirtualModel(ctx.model) ? " (fallback 生效中)" : " (fallback 未启用)") : "";
+	lines.push(`当前会话模型：${current}${state}`);
 	lines.push(`配置：${CONFIG_PATH}`);
 	return lines.join("\n");
 }
@@ -94,6 +101,39 @@ interface RouterState {
 const isOurVirtualModel = (model: { provider: string; id: string } | undefined) =>
 	!!model && model.provider === PROVIDER && model.id === ID;
 
+async function maybeActivateVirtual(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	opts: { adoptPrimary: boolean; selectedModel?: AnyModel },
+): Promise<boolean> {
+	if (!cfg.autoActivate) return false;
+	const target = opts.selectedModel ?? ctx.model;
+	if (isOurVirtualModel(target)) return false;
+	const virtual = ctx.modelRegistry.find(PROVIDER, ID);
+	if (!virtual) {
+		ctx.ui.notify("model-fallback: 虚拟模型未注册，无法自动启用 fallback", "warning");
+		return false;
+	}
+	if (opts.adoptPrimary && target) {
+		cfg = adoptPrimary(cfg, modelKey(target));
+		await saveConfig();
+	}
+	const level = pi.getThinkingLevel();
+	let ok = false;
+	switchingToVirtual = true;
+	try {
+		ok = await pi.setModel(virtual);
+	} finally {
+		switchingToVirtual = false;
+	}
+	if (!ok) {
+		ctx.ui.notify("切换到 router/fallback 失败（缺少凭证或虚拟模型未注册）", "error");
+		return false;
+	}
+	if (pi.getThinkingLevel() !== level) pi.setThinkingLevel(level);
+	return true;
+}
+
 /** 保持原文件风格：单行文件继续单行，多行文件用 2 空格缩进 */
 function formatJson(value: unknown, original: string): string {
 	const compact = !original.includes("\n");
@@ -101,7 +141,7 @@ function formatJson(value: unknown, original: string): string {
 	return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-async function applyAsDefault(ctx: ExtensionCommandContext): Promise<string> {
+async function applyAsDefault(): Promise<string> {
 	const settingsPath = join(getAgentDir(), "settings.json");
 	const raw = await readFile(settingsPath, "utf8");
 	const settings = JSON.parse(raw) as Record<string, unknown>;
@@ -126,7 +166,6 @@ export default async function (pi: ExtensionAPI) {
 		thinkingLevels: ["off", "minimal", "low", "medium", "high"] as ModelThinkingLevel[],
 		route(request, ctx) {
 			const registry = ctx.modelRegistry;
-			const level = request.thinkingLevel;
 			const resolved = chainOf(cfg)
 				.map((spec) => resolveModel(registry, spec))
 				.filter((m): m is AnyModel => !!m);
@@ -187,13 +226,53 @@ export default async function (pi: ExtensionAPI) {
 		if (isOurVirtualModel(ctx.model) && !ctx.modelRegistry.find(PROVIDER, ID)) {
 			ctx.ui.notify("model-fallback: 虚拟模型未注册成功", "warning");
 		}
+		const currentKey = ctx.model ? modelKey(ctx.model) : undefined;
+		if (shouldActivateOnStart(cfg.autoActivate, currentKey, FULL_ID)) {
+			await maybeActivateVirtual(pi, ctx, { adoptPrimary: false });
+		}
+	});
+
+	pi.on("model_select", async (event, ctx) => {
+		const action = modelSelectAction({
+			autoActivate: cfg.autoActivate,
+			switchingToVirtual,
+			selectedKey: modelKey(event.model),
+			virtualKey: FULL_ID,
+			source: event.source,
+		});
+		if (action === "adopt-and-activate") {
+			await maybeActivateVirtual(pi, ctx, { adoptPrimary: true, selectedModel: event.model });
+			return;
+		}
+		if (event.source === "cycle" && cfg.autoActivate && !isOurVirtualModel(event.model)) {
+			ctx.ui.notify("当前为物理模型，fallback 未启用；/fallback use 可重新启用", "info");
+		}
 	});
 
 	pi.registerCommand("fallback", {
-		description: "配置模型回落链：status / primary <m> / add <m> / rm <m> / tries <n> / pick / use / default / reset",
+		description:
+			"配置模型回落链：status / primary <m> / add <m> / rm <m> / tries <n> / pick / use / default / auto [on|off] / reset",
 		getArgumentCompletions: (prefix: string) => {
-			const subcommands = ["status", "primary", "add", "rm", "tries", "pick", "use", "default", "reset"];
+			const subcommands = [
+				"status",
+				"primary",
+				"add",
+				"rm",
+				"tries",
+				"pick",
+				"use",
+				"default",
+				"auto",
+				"reset",
+			];
 			const head = prefix.trimEnd();
+			if (head.startsWith("auto ")) {
+				const query = head.slice(5).trim();
+				const items = ["on", "off"]
+					.filter((value) => value.startsWith(query))
+					.map((value) => ({ value: `auto ${value}`, label: value }));
+				return items.length > 0 ? items : null;
+			}
 			if (head.includes(" ")) {
 				const items = knownModelIds
 					.filter((id) => id.startsWith(head.slice(head.indexOf(" ") + 1).trim()))
@@ -329,9 +408,27 @@ export default async function (pi: ExtensionAPI) {
 
 				case "default": {
 					try {
-						ctx.ui.notify(await applyAsDefault(ctx), "info");
+						ctx.ui.notify(await applyAsDefault(), "info");
 					} catch (error) {
 						ctx.ui.notify(`写入 settings.json 失败：${String(error)}`, "error");
+					}
+					return;
+				}
+
+				case "auto": {
+					if (!spec) {
+						ctx.ui.notify(`自动激活：${cfg.autoActivate ? "ON" : "OFF"}`, "info");
+						return;
+					}
+					if (spec !== "on" && spec !== "off") {
+						ctx.ui.notify("用法：/fallback auto [on|off]", "warning");
+						return;
+					}
+					cfg.autoActivate = spec === "on";
+					await saveConfig();
+					ctx.ui.notify(`自动激活已${cfg.autoActivate ? "开启" : "关闭"}`, "info");
+					if (cfg.autoActivate && !isOurVirtualModel(ctx.model)) {
+						await maybeActivateVirtual(pi, ctx, { adoptPrimary: false });
 					}
 					return;
 				}
@@ -344,7 +441,10 @@ export default async function (pi: ExtensionAPI) {
 				}
 
 				default:
-					ctx.ui.notify(`未知子命令 ${sub}，可用：status / primary / add / rm / tries / pick / use / default / reset`, "warning");
+					ctx.ui.notify(
+						`未知子命令 ${sub}，可用：status / primary / add / rm / tries / pick / use / default / auto / reset`,
+						"warning",
+					);
 			}
 		},
 	});

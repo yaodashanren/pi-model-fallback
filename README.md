@@ -108,7 +108,7 @@ pi -e ./model-fallback.ts
 
 ## 作者
 
-- [yaodashanren](https://github.com/yaodashanren)
+- [yaosu](https://github.com/yaodashanren)
 - 仓库：[yaodashanren/pi-model-fallback](https://github.com/yaodashanren/pi-model-fallback)
 
 ## 开发与测试

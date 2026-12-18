@@ -7,3 +7,4 @@
 - 新增 Pi Package 发布元数据与 README、LICENSE、CHANGELOG，要求 Node.js >= 22.19.0。
 - 新增宿主事件级集成测试（session_start、/model 收养、Ctrl+P cycle、auto on/off 持久化）。
 - 新增交互式菜单：`/fallback` 无参数打开原生对话框主菜单，覆盖模型选择、重试次数、自动激活开关、启用虚拟模型、设为默认与重置；保留原有子命令快捷方式。
+- 新增底部状态栏当前模型显示：通过 `ctx.ui.setStatus` 显示物理模型或 fallback 实际路由模型，并随路由切换、配置修改、自动激活与会话启动刷新。

@@ -35,6 +35,15 @@ pi -e ./model-fallback.ts
 
 `Ctrl+P` 循环切换物理模型时不会强制切回虚拟模型（避免在物理模型间循环卡死），仅提示可用 `/fallback use` 重新启用。
 
+## 底部状态栏
+
+扩展会通过 `ctx.ui.setStatus` 在 Pi 底部状态栏显示当前实际模型，例如：
+
+- 使用物理模型：`Current model: p/new`
+- 使用回落链：`Current model: p/primary (fallback active)`
+
+当路由实际切到备用模型时，状态栏会同步更新为正在使用的备用模型；新一轮用户消息回到主模型、修改主模型配置或重置配置时也会立即刷新。
+
 ## 配置
 
 配置文件位于 `<agent-dir>/model-fallback.json`（`agent-dir` 默认为 `~/.pi/agent`）：
@@ -87,6 +96,7 @@ pi -e ./model-fallback.ts
 - 至少一个配置模型（或可用模型）需要有 provider 凭证，否则路由会报 `No available models: check /fallback configuration and provider credentials`。
 - 虚拟模型未注册：执行 `pi -e ./model-fallback.ts --list-models router` 应看到 `router/fallback`。
 - 自动切换失败（缺少凭证或虚拟模型未注册）：会收到错误通知；此时可先配置 provider 凭证再执行 `/fallback use`。
+- 底部状态栏模型名不更新：确认当前 Pi 为交互界面，且扩展已随会话加载；状态栏 key 为 `model-fallback`。
 - 如果希望 `/model` 选择物理模型时不被切走，执行 `/fallback auto off`。
 - `session_start` 自动切换不会把当前物理模型写入配置；只有 `/model` 手动选择物理模型才会更新 `primary`。
 

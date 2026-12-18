@@ -38,10 +38,13 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 	const handlers = new Map<string, (event: any, ctx: any) => Promise<void>>();
 	const commands = new Map<string, any>();
 	let virtualRegistered = false;
+	let virtualConfig: any;
 	const setModelCalls: string[] = [];
 	const notifications: Array<{ message: string; level: string }> = [];
+	const statusCalls: Array<{ key: string; text: string | undefined }> = [];
 
 	const ctx: any = {
+		hasUI: true,
 		get model() {
 			return currentModel;
 		},
@@ -61,12 +64,16 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 			notify(message: string, level = "info") {
 				notifications.push({ message, level });
 			},
+			setStatus(key: string, text: string | undefined) {
+				statusCalls.push({ key, text });
+			},
 		},
 	};
 
 	const pi: any = {
-		registerVirtualModel() {
+		registerVirtualModel(config: any) {
 			virtualRegistered = true;
+			virtualConfig = config;
 		},
 		on(event: string, handler: (event: any, ctx: any) => Promise<void>) {
 			handlers.set(event, handler);
@@ -108,6 +115,7 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		await onSessionStart({ type: "session_start", reason: "startup" }, ctx);
 		assert.equal(currentModel, virtual);
 		assert.equal((await readConfig()).primary, "p/primary");
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/primary (fallback active)");
 
 		// /model selecting a physical model -> adopt as primary and switch back once
 		currentModel = physicalNew;
@@ -121,6 +129,7 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		const adopted = await readConfig();
 		assert.equal(adopted.primary, "p/new");
 		assert.deepEqual(adopted.fallbacks, ["p/backup"]);
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/new (fallback active)");
 
 		// Ctrl+P cycle -> stay on physical model, no switch
 		currentModel = physicalPrimary;
@@ -132,6 +141,7 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		assert.equal(currentModel, physicalPrimary);
 		assert.equal(setModelCalls.length, callsBeforeCycle);
 		assert.ok(notifications.some((n) => n.message.includes("/fallback use")));
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/primary");
 
 		// /fallback auto off -> persists and disables auto activation
 		await command.handler("auto off", ctx);
@@ -157,6 +167,28 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		const status = notifications.at(-1)?.message ?? "";
 		assert.ok(status.includes("Auto-activate: ON"));
 		assert.ok(status.includes("(fallback active)"));
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/new (fallback active)");
+
+		// Routing to a fallback model updates the footer to the model actually in use.
+		const routed = virtualConfig.route(
+			{
+				reason: "retry",
+				failed: { model: physicalNew },
+				state: { attempts: {} },
+				thinkingLevel: "medium",
+			},
+			{ modelRegistry: ctx.modelRegistry },
+		);
+		assert.equal(`${routed.model.provider}/${routed.model.id}`, "p/backup");
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/backup (fallback active)");
+
+		// A new user turn resets routing to primary and the footer follows.
+		const userTurn = virtualConfig.route(
+			{ reason: "user", thinkingLevel: "medium" },
+			{ modelRegistry: ctx.modelRegistry },
+		);
+		assert.equal(`${userTurn.model.provider}/${userTurn.model.id}`, "p/new");
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/new (fallback active)");
 	} finally {
 		delete process.env.PI_MODEL_FALLBACK_TEST_DIR;
 		await rm(dir, { recursive: true, force: true });

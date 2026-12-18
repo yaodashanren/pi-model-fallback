@@ -44,6 +44,7 @@ test("interactive menu: all settings via native dialogs, subcommands kept", asyn
 	const selectCalls: Array<{ title: string; options: string[] }> = [];
 	const inputCalls: Array<{ title: string; placeholder?: string }> = [];
 	const confirmCalls: Array<{ title: string; message?: string }> = [];
+	const statusCalls: Array<{ key: string; text: string | undefined }> = [];
 	const selectQueue: Array<string | undefined> = [];
 	const inputQueue: Array<string | undefined> = [];
 	const confirmQueue: Array<boolean | undefined> = [];
@@ -69,6 +70,9 @@ test("interactive menu: all settings via native dialogs, subcommands kept", asyn
 		ui: {
 			notify(message: string, level = "info") {
 				notifications.push({ message, level });
+			},
+			setStatus(key: string, text: string | undefined) {
+				statusCalls.push({ key, text });
 			},
 			async select(title: string, options: string[]) {
 				selectCalls.push({ title, options });
@@ -169,6 +173,9 @@ test("interactive menu: all settings via native dialogs, subcommands kept", asyn
 		assert.deepEqual(editedConfig.fallbacks, []);
 		assert.equal(editedConfig.triesPerModel, 3);
 		assert.equal(editedConfig.autoActivate, true);
+		// Footer status follows the new primary model while fallback is active.
+		assert.equal(statusCalls.at(-1)?.key, "model-fallback");
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/new (fallback active)");
 
 		// Phase 2: confirm-gated default and reset actions.
 		selectQueue.push("Set as default for new sessions", "Reset to defaults", "Status", "Close");
@@ -185,6 +192,7 @@ test("interactive menu: all settings via native dialogs, subcommands kept", asyn
 		assert.deepEqual(resetConfig.fallbacks, ["zai-coding-cn/glm-5.3-flash"]);
 		assert.equal(resetConfig.triesPerModel, 1);
 		assert.equal(resetConfig.autoActivate, true);
+		assert.equal(statusCalls.at(-1)?.text, "Current model: opencode-go/deepseek-v4.1-flash (fallback active)");
 
 		// Default action updated settings.json and preserved enabledModels while adding router/fallback.
 		const settings = JSON.parse(await readFile(settingsPath, "utf8"));

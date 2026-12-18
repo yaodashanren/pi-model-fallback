@@ -41,6 +41,32 @@ let cfg: FallbackConfig = { ...DEFAULT_CONFIG, fallbacks: [...DEFAULT_CONFIG.fal
 let knownModelIds: string[] = [];
 /** 防止 pi.setModel() 触发的 model_select 再次自动切换 */
 let switchingToVirtual = false;
+/** 底部状态栏中显示的当前物理模型 */
+const STATUS_KEY = "model-fallback";
+let lastRoutedKey: string | undefined;
+let lastUi: ExtensionContext["ui"] | undefined;
+
+function formatStatus(model: string, virtual: boolean): string {
+	return `Current model: ${model}${virtual ? " (fallback active)" : ""}`;
+}
+
+/** 根据当前会话模型刷新底部状态栏：虚拟模型显示实际路由/主模型，物理模型显示自身 */
+function refreshStatus(ctx: ExtensionContext): void {
+	lastUi = ctx.ui;
+	if (!ctx.model) {
+		ctx.ui.setStatus(STATUS_KEY, undefined);
+		return;
+	}
+	const virtual = isOurVirtualModel(ctx.model);
+	const active = virtual ? (lastRoutedKey ?? cfg.primary) : modelKey(ctx.model);
+	ctx.ui.setStatus(STATUS_KEY, formatStatus(active, virtual));
+}
+
+/** route() 决定实际请求模型后，立即把新模型名同步到底部状态栏 */
+function updateStatusAfterRoute(key: string): void {
+	lastRoutedKey = key;
+	lastUi?.setStatus(STATUS_KEY, formatStatus(key, true));
+}
 
 async function loadConfig(): Promise<FallbackConfig> {
 	try {
@@ -116,6 +142,7 @@ async function maybeActivateVirtual(
 	}
 	if (opts.adoptPrimary && target) {
 		cfg = adoptPrimary(cfg, modelKey(target));
+		lastRoutedKey = undefined;
 		await saveConfig();
 	}
 	const level = pi.getThinkingLevel();
@@ -131,6 +158,7 @@ async function maybeActivateVirtual(
 		return false;
 	}
 	if (pi.getThinkingLevel() !== level) pi.setThinkingLevel(level);
+	refreshStatus(ctx);
 	return true;
 }
 
@@ -163,7 +191,9 @@ function availableModelIds(ctx: ExtensionContext): string[] {
 async function setPrimaryInConfig(ctx: ExtensionContext, key: string): Promise<void> {
 	cfg.primary = key;
 	cfg.fallbacks = cfg.fallbacks.filter((f) => f !== key);
+	lastRoutedKey = undefined;
 	await saveConfig();
+	refreshStatus(ctx);
 	ctx.ui.notify(`Primary model set to ${cfg.primary}`, "info");
 }
 
@@ -189,6 +219,8 @@ async function useVirtualModel(pi: ExtensionAPI, ctx: ExtensionContext): Promise
 		return;
 	}
 	const ok = await pi.setModel(model);
+	if (ok) lastRoutedKey = undefined;
+	refreshStatus(ctx);
 	ctx.ui.notify(ok ? `Current session switched to ${FULL_ID}` : `Failed to switch to ${FULL_ID} (missing credentials?)`, ok ? "info" : "error");
 }
 
@@ -199,6 +231,7 @@ async function setAutoActivate(pi: ExtensionAPI, ctx: ExtensionContext, enabled:
 	if (enabled && !isOurVirtualModel(ctx.model)) {
 		await maybeActivateVirtual(pi, ctx, { adoptPrimary: false });
 	}
+	refreshStatus(ctx);
 }
 
 const MENU_STATUS = "Status";
@@ -323,7 +356,9 @@ async function runFallbackMenu(pi: ExtensionAPI, ctx: ExtensionContext): Promise
 				);
 				if (!ok) continue;
 				cfg = normalizeConfig(DEFAULT_CONFIG);
+				lastRoutedKey = undefined;
 				await saveConfig();
+				refreshStatus(ctx);
 				ctx.ui.notify(`Default fallback chain restored:\n${statusText(ctx)}`, "info");
 				continue;
 			}
@@ -359,6 +394,7 @@ export default async function (pi: ExtensionAPI) {
 
 			const pick = (model: AnyModel | undefined, state?: RouterState) => {
 				if (!model) throw new Error("No available models: check /fallback configuration and provider credentials");
+				updateStatusAfterRoute(modelKey(model));
 				return { model, thinkingLevel: request.thinkingLevel, ...(state ? { state } : {}) };
 			};
 
@@ -394,6 +430,7 @@ export default async function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		await loadConfig();
+		lastRoutedKey = undefined;
 		knownModelIds = ctx.modelRegistry
 			.getAvailable()
 			.map((m) => modelKey(m))
@@ -405,6 +442,7 @@ export default async function (pi: ExtensionAPI) {
 		if (shouldActivateOnStart(cfg.autoActivate, currentKey, FULL_ID)) {
 			await maybeActivateVirtual(pi, ctx, { adoptPrimary: false });
 		}
+		refreshStatus(ctx);
 	});
 
 	pi.on("model_select", async (event, ctx) => {
@@ -417,11 +455,13 @@ export default async function (pi: ExtensionAPI) {
 		});
 		if (action === "adopt-and-activate") {
 			await maybeActivateVirtual(pi, ctx, { adoptPrimary: true, selectedModel: event.model });
+			refreshStatus(ctx);
 			return;
 		}
 		if (event.source === "cycle" && cfg.autoActivate && !isOurVirtualModel(event.model)) {
 			ctx.ui.notify("Current model is a physical model and fallback is inactive; run /fallback use to re-enable", "info");
 		}
+		refreshStatus(ctx);
 	});
 
 	pi.registerCommand("fallback", {
@@ -463,6 +503,7 @@ export default async function (pi: ExtensionAPI) {
 		},
 		handler: async (args, ctx) => {
 			await loadConfig();
+			refreshStatus(ctx);
 			const input = args.trim();
 			if (!input) {
 				if (ctx.hasUI) {
@@ -562,8 +603,10 @@ export default async function (pi: ExtensionAPI) {
 					} else {
 						cfg.primary = picked;
 						cfg.fallbacks = cfg.fallbacks.filter((f) => f !== picked);
+						lastRoutedKey = undefined;
 					}
 					await saveConfig();
+					refreshStatus(ctx);
 					ctx.ui.notify(`Fallback chain updated:\n${statusText(ctx)}`, "info");
 					return;
 				}
@@ -597,7 +640,9 @@ export default async function (pi: ExtensionAPI) {
 
 				case "reset": {
 					cfg = normalizeConfig(DEFAULT_CONFIG);
+					lastRoutedKey = undefined;
 					await saveConfig();
+					refreshStatus(ctx);
 					ctx.ui.notify(`Default fallback chain restored:\n${statusText(ctx)}`, "info");
 					return;
 				}

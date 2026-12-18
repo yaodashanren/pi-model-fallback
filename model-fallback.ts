@@ -18,6 +18,13 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import {
+	DEFAULT_CONFIG,
+	normalizeConfig,
+	modelKey,
+	chainOf,
+	type FallbackConfig,
+} from "./fallback-core.ts";
 
 type AnyModel = Model<Api>;
 
@@ -25,49 +32,21 @@ const PROVIDER = "router";
 const ID = "fallback";
 const FULL_ID = `${PROVIDER}/${ID}`;
 
-interface FallbackConfig {
-	/** 主模型，形如 "provider/model-id" */
-	primary: string;
-	/** 备用模型，按顺序回落 */
-	fallbacks: string[];
-	/** 同一模型最多尝试几次后才换下一个（1 = 首次失败就换） */
-	triesPerModel: number;
-}
-
-const DEFAULTS: FallbackConfig = {
-	primary: "opencode-go/deepseek-v4.1-flash",
-	fallbacks: ["zai-coding-cn/glm-5.3-flash"],
-	triesPerModel: 1,
-};
-
 const CONFIG_PATH = join(getAgentDir(), "model-fallback.json");
 
-let cfg: FallbackConfig = { ...DEFAULTS, fallbacks: [...DEFAULTS.fallbacks] };
+let cfg: FallbackConfig = { ...DEFAULT_CONFIG, fallbacks: [...DEFAULT_CONFIG.fallbacks] };
 /** session_start 时刷新的可选模型列表，供命令补全 */
 let knownModelIds: string[] = [];
 
-function normalize(raw: unknown): FallbackConfig {
-	const input = (raw ?? {}) as Partial<FallbackConfig>;
-	const fallbacks = Array.isArray(input.fallbacks)
-		? input.fallbacks.filter((x): x is string => typeof x === "string" && x.length > 0)
-		: [...DEFAULTS.fallbacks];
-	const tries = Number(input.triesPerModel);
-	return {
-		primary: typeof input.primary === "string" && input.primary ? input.primary : DEFAULTS.primary,
-		fallbacks,
-		triesPerModel: Number.isFinite(tries) && tries >= 1 ? Math.floor(tries) : DEFAULTS.triesPerModel,
-	};
-}
-
 async function loadConfig(): Promise<FallbackConfig> {
 	try {
-		cfg = normalize(JSON.parse(await readFile(CONFIG_PATH, "utf8")));
+		cfg = normalizeConfig(JSON.parse(await readFile(CONFIG_PATH, "utf8")));
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code !== "ENOENT") {
 			console.error(`[model-fallback] 读取 ${CONFIG_PATH} 失败，使用默认配置：${String(error)}`);
 		}
-		cfg = normalize(DEFAULTS);
+		cfg = normalizeConfig(DEFAULT_CONFIG);
 	}
 	return cfg;
 }
@@ -75,8 +54,6 @@ async function loadConfig(): Promise<FallbackConfig> {
 async function saveConfig(): Promise<void> {
 	await writeFile(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
 }
-
-const modelKey = (model: { provider: string; id: string }) => `${model.provider}/${model.id}`;
 
 /** 把 "provider/model" 或唯一的裸 model id 解析成目录里的模型 */
 function resolveModel(registry: ExtensionContext["modelRegistry"], spec: string): AnyModel | undefined {
@@ -89,13 +66,6 @@ function resolveModel(registry: ExtensionContext["modelRegistry"], spec: string)
 	if (matches.length === 1) return matches[0];
 	const authed = matches.filter((m) => registry.hasConfiguredAuth(m));
 	return authed.length === 1 ? authed[0] : undefined;
-}
-
-function chainOf(config: FallbackConfig): string[] {
-	const out: string[] = [];
-	if (config.primary) out.push(config.primary);
-	for (const f of config.fallbacks) if (f && !out.includes(f)) out.push(f);
-	return out;
 }
 
 function describe(registry: ExtensionContext["modelRegistry"], spec: string): string {
@@ -367,7 +337,7 @@ export default async function (pi: ExtensionAPI) {
 				}
 
 				case "reset": {
-					cfg = normalize(DEFAULTS);
+					cfg = normalizeConfig(DEFAULT_CONFIG);
 					await saveConfig();
 					ctx.ui.notify(`已恢复默认回落链：\n${statusText(ctx)}`, "info");
 					return;

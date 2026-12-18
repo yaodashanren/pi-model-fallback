@@ -48,7 +48,7 @@ async function loadConfig(): Promise<FallbackConfig> {
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code !== "ENOENT") {
-			console.error(`[model-fallback] 读取 ${CONFIG_PATH} 失败，使用默认配置：${String(error)}`);
+			console.error(`[model-fallback] Failed to read ${CONFIG_PATH}, using default config: ${String(error)}`);
 		}
 		cfg = normalizeConfig(DEFAULT_CONFIG);
 	}
@@ -74,22 +74,22 @@ function resolveModel(registry: ExtensionContext["modelRegistry"], spec: string)
 
 function describe(registry: ExtensionContext["modelRegistry"], spec: string): string {
 	const model = resolveModel(registry, spec);
-	if (!model) return `${spec} (不在模型目录)`;
-	const auth = registry.hasConfiguredAuth(model) ? "可用" : "无凭证";
+	if (!model) return `${spec} (not in model catalog)`;
+	const auth = registry.hasConfiguredAuth(model) ? "available" : "no credentials";
 	return `${modelKey(model)} (${auth})`;
 }
 
 function statusText(ctx: ExtensionContext): string {
 	const registry = ctx.modelRegistry;
-	const lines = [`回落链 (triesPerModel=${cfg.triesPerModel})`];
-	lines.push(`自动激活：${cfg.autoActivate ? "ON" : "OFF"}`);
-	lines.push(`  1. 主模型   ${describe(registry, cfg.primary)}`);
-	if (cfg.fallbacks.length === 0) lines.push("  备用模型   (无)");
-	cfg.fallbacks.forEach((f, i) => lines.push(`  ${i + 2}. 备用     ${describe(registry, f)}`));
-	const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "(无)";
-	const state = ctx.model ? (isOurVirtualModel(ctx.model) ? " (fallback 生效中)" : " (fallback 未启用)") : "";
-	lines.push(`当前会话模型：${current}${state}`);
-	lines.push(`配置：${CONFIG_PATH}`);
+	const lines = [`Fallback chain (triesPerModel=${cfg.triesPerModel})`];
+	lines.push(`Auto-activate: ${cfg.autoActivate ? "ON" : "OFF"}`);
+	lines.push(`  1. Primary   ${describe(registry, cfg.primary)}`);
+	if (cfg.fallbacks.length === 0) lines.push("  Fallback   (none)");
+	cfg.fallbacks.forEach((f, i) => lines.push(`  ${i + 2}. Fallback  ${describe(registry, f)}`));
+	const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "(none)";
+	const state = ctx.model ? (isOurVirtualModel(ctx.model) ? " (fallback active)" : " (fallback inactive)") : "";
+	lines.push(`Current session model: ${current}${state}`);
+	lines.push(`Config: ${CONFIG_PATH}`);
 	return lines.join("\n");
 }
 
@@ -111,7 +111,7 @@ async function maybeActivateVirtual(
 	if (isOurVirtualModel(target)) return false;
 	const virtual = ctx.modelRegistry.find(PROVIDER, ID);
 	if (!virtual) {
-		ctx.ui.notify("model-fallback: 虚拟模型未注册，无法自动启用 fallback", "warning");
+		ctx.ui.notify("model-fallback: virtual model is not registered; cannot auto-enable fallback", "warning");
 		return false;
 	}
 	if (opts.adoptPrimary && target) {
@@ -127,7 +127,7 @@ async function maybeActivateVirtual(
 		switchingToVirtual = false;
 	}
 	if (!ok) {
-		ctx.ui.notify("切换到 router/fallback 失败（缺少凭证或虚拟模型未注册）", "error");
+		ctx.ui.notify("Failed to switch to router/fallback (missing credentials or virtual model not registered)", "error");
 		return false;
 	}
 	if (pi.getThinkingLevel() !== level) pi.setThinkingLevel(level);
@@ -153,7 +153,7 @@ async function applyAsDefault(): Promise<string> {
 		enabled.push(FULL_ID);
 	}
 	await writeFile(settingsPath, formatJson(settings, raw), "utf8");
-	return `新会话默认模型已设为 ${FULL_ID}（原 settings.json 备份为 settings.json.bak-model-fallback，重启 pi 生效）`;
+	return `Default model for new sessions set to ${FULL_ID} (previous settings.json backed up to settings.json.bak-model-fallback; restart pi to apply)`;
 }
 
 export default async function (pi: ExtensionAPI) {
@@ -183,7 +183,7 @@ export default async function (pi: ExtensionAPI) {
 			const previous = request.previous?.model;
 
 			const pick = (model: AnyModel | undefined, state?: RouterState) => {
-				if (!model) throw new Error("没有可用模型：请检查 /fallback 配置与 provider 凭证");
+				if (!model) throw new Error("No available models: check /fallback configuration and provider credentials");
 				return { model, thinkingLevel: request.thinkingLevel, ...(state ? { state } : {}) };
 			};
 
@@ -224,7 +224,7 @@ export default async function (pi: ExtensionAPI) {
 			.map((m) => modelKey(m))
 			.sort();
 		if (isOurVirtualModel(ctx.model) && !ctx.modelRegistry.find(PROVIDER, ID)) {
-			ctx.ui.notify("model-fallback: 虚拟模型未注册成功", "warning");
+			ctx.ui.notify("model-fallback: virtual model failed to register", "warning");
 		}
 		const currentKey = ctx.model ? modelKey(ctx.model) : undefined;
 		if (shouldActivateOnStart(cfg.autoActivate, currentKey, FULL_ID)) {
@@ -245,13 +245,13 @@ export default async function (pi: ExtensionAPI) {
 			return;
 		}
 		if (event.source === "cycle" && cfg.autoActivate && !isOurVirtualModel(event.model)) {
-			ctx.ui.notify("当前为物理模型，fallback 未启用；/fallback use 可重新启用", "info");
+			ctx.ui.notify("Current model is a physical model and fallback is inactive; run /fallback use to re-enable", "info");
 		}
 	});
 
 	pi.registerCommand("fallback", {
 		description:
-			"配置模型回落链：status / primary <m> / add <m> / rm <m> / tries <n> / pick / use / default / auto [on|off] / reset",
+			"Configure fallback chain: status / primary <m> / add <m> / rm <m> / tries <n> / pick / use / default / auto [on|off] / reset",
 		getArgumentCompletions: (prefix: string) => {
 			const subcommands = [
 				"status",
@@ -301,47 +301,47 @@ export default async function (pi: ExtensionAPI) {
 				case "primary":
 				case "set": {
 					if (!spec) {
-						ctx.ui.notify(`用法：/fallback primary <provider/model>\n当前：${cfg.primary}`, "warning");
+						ctx.ui.notify(`Usage: /fallback primary <provider/model>\nCurrent: ${cfg.primary}`, "warning");
 						return;
 					}
 					const model = resolveModel(ctx.modelRegistry, spec);
 					if (!model) {
-						ctx.ui.notify(`找不到模型 ${spec}，可用 /fallback status 查看现有配置`, "error");
+						ctx.ui.notify(`Model ${spec} not found; run /fallback status to see current configuration`, "error");
 						return;
 					}
 					cfg.primary = modelKey(model);
 					cfg.fallbacks = cfg.fallbacks.filter((f) => f !== cfg.primary);
 					await saveConfig();
-					ctx.ui.notify(`主模型已设为 ${cfg.primary}`, "info");
+					ctx.ui.notify(`Primary model set to ${cfg.primary}`, "info");
 					return;
 				}
 
 				case "add":
 				case "fallback": {
 					if (!spec) {
-						ctx.ui.notify("用法：/fallback add <provider/model>", "warning");
+						ctx.ui.notify("Usage: /fallback add <provider/model>", "warning");
 						return;
 					}
 					const model = resolveModel(ctx.modelRegistry, spec);
 					if (!model) {
-						ctx.ui.notify(`找不到模型 ${spec}`, "error");
+						ctx.ui.notify(`Model ${spec} not found`, "error");
 						return;
 					}
 					const key = modelKey(model);
 					if (key === cfg.primary || cfg.fallbacks.includes(key)) {
-						ctx.ui.notify(`${key} 已在回落链中`, "info");
+						ctx.ui.notify(`${key} is already in the fallback chain`, "info");
 						return;
 					}
 					cfg.fallbacks.push(key);
 					await saveConfig();
-					ctx.ui.notify(`已加入备用模型 ${key}`, "info");
+					ctx.ui.notify(`Added fallback model ${key}`, "info");
 					return;
 				}
 
 				case "rm":
 				case "remove": {
 					if (!spec) {
-						ctx.ui.notify("用法：/fallback rm <provider/model>", "warning");
+						ctx.ui.notify("Usage: /fallback rm <provider/model>", "warning");
 						return;
 					}
 					const model = resolveModel(ctx.modelRegistry, spec);
@@ -349,23 +349,23 @@ export default async function (pi: ExtensionAPI) {
 					const before = cfg.fallbacks.length;
 					cfg.fallbacks = cfg.fallbacks.filter((f) => f !== key);
 					if (cfg.fallbacks.length === before) {
-						ctx.ui.notify(`${key} 不在备用列表中`, "warning");
+						ctx.ui.notify(`${key} is not in the fallback list`, "warning");
 						return;
 					}
 					await saveConfig();
-					ctx.ui.notify(`已移除备用模型 ${key}`, "info");
+					ctx.ui.notify(`Removed fallback model ${key}`, "info");
 					return;
 				}
 
 				case "tries": {
 					const value = Number(spec);
 					if (!Number.isFinite(value) || value < 1) {
-						ctx.ui.notify(`用法：/fallback tries <次数>=1\n当前：${cfg.triesPerModel}`, "warning");
+						ctx.ui.notify(`Usage: /fallback tries <count>=1\nCurrent: ${cfg.triesPerModel}`, "warning");
 						return;
 					}
 					cfg.triesPerModel = Math.floor(value);
 					await saveConfig();
-					ctx.ui.notify(`同一模型重试上限：${cfg.triesPerModel} 次，之后换下一个`, "info");
+					ctx.ui.notify(`Retry limit per model: ${cfg.triesPerModel}; moving to the next model after that`, "info");
 					return;
 				}
 
@@ -376,11 +376,11 @@ export default async function (pi: ExtensionAPI) {
 						.map(modelKey)
 						.sort();
 					if (choices.length === 0) {
-						ctx.ui.notify("没有带凭证的模型可选", "error");
+						ctx.ui.notify("No models with configured credentials are available", "error");
 						return;
 					}
 					const picked = await ctx.ui.select(
-						target === "add" ? "选择要加入回落链的备用模型" : "选择主模型",
+						target === "add" ? "Select a fallback model to add" : "Select primary model",
 						choices,
 					);
 					if (!picked) return;
@@ -391,18 +391,18 @@ export default async function (pi: ExtensionAPI) {
 						cfg.fallbacks = cfg.fallbacks.filter((f) => f !== picked);
 					}
 					await saveConfig();
-					ctx.ui.notify(`已更新回落链：\n${statusText(ctx)}`, "info");
+					ctx.ui.notify(`Fallback chain updated:\n${statusText(ctx)}`, "info");
 					return;
 				}
 
 				case "use": {
 					const model = ctx.modelRegistry.find(PROVIDER, ID);
 					if (!model) {
-						ctx.ui.notify("虚拟模型 router/fallback 未注册", "error");
+						ctx.ui.notify("Virtual model router/fallback is not registered", "error");
 						return;
 					}
 					const ok = await pi.setModel(model);
-					ctx.ui.notify(ok ? `当前会话已切到 ${FULL_ID}` : `切换到 ${FULL_ID} 失败（缺少凭证？）`, ok ? "info" : "error");
+					ctx.ui.notify(ok ? `Current session switched to ${FULL_ID}` : `Failed to switch to ${FULL_ID} (missing credentials?)`, ok ? "info" : "error");
 					return;
 				}
 
@@ -410,24 +410,24 @@ export default async function (pi: ExtensionAPI) {
 					try {
 						ctx.ui.notify(await applyAsDefault(), "info");
 					} catch (error) {
-						ctx.ui.notify(`写入 settings.json 失败：${String(error)}`, "error");
+						ctx.ui.notify(`Failed to write settings.json: ${String(error)}`, "error");
 					}
 					return;
 				}
 
 				case "auto": {
 					if (!spec) {
-						ctx.ui.notify(`自动激活：${cfg.autoActivate ? "ON" : "OFF"}`, "info");
+						ctx.ui.notify(`Auto-activate: ${cfg.autoActivate ? "ON" : "OFF"}`, "info");
 						return;
 					}
 					const mode = spec.toLowerCase();
 					if (mode !== "on" && mode !== "off") {
-						ctx.ui.notify("用法：/fallback auto [on|off]", "warning");
+						ctx.ui.notify("Usage: /fallback auto [on|off]", "warning");
 						return;
 					}
 					cfg.autoActivate = mode === "on";
 					await saveConfig();
-					ctx.ui.notify(`自动激活已${cfg.autoActivate ? "开启" : "关闭"}`, "info");
+					ctx.ui.notify(`Auto-activate ${cfg.autoActivate ? "enabled" : "disabled"}`, "info");
 					if (cfg.autoActivate && !isOurVirtualModel(ctx.model)) {
 						await maybeActivateVirtual(pi, ctx, { adoptPrimary: false });
 					}
@@ -437,13 +437,13 @@ export default async function (pi: ExtensionAPI) {
 				case "reset": {
 					cfg = normalizeConfig(DEFAULT_CONFIG);
 					await saveConfig();
-					ctx.ui.notify(`已恢复默认回落链：\n${statusText(ctx)}`, "info");
+					ctx.ui.notify(`Default fallback chain restored:\n${statusText(ctx)}`, "info");
 					return;
 				}
 
 				default:
 					ctx.ui.notify(
-						`未知子命令 ${sub}，可用：status / primary / add / rm / tries / pick / use / default / auto / reset`,
+						`Unknown subcommand ${sub}. Available: status / primary / add / rm / tries / pick / use / default / auto / reset`,
 						"warning",
 					);
 			}

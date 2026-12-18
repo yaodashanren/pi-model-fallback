@@ -155,8 +155,8 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		// /fallback status reports auto state and active router
 		await command.handler("status", ctx);
 		const status = notifications.at(-1)?.message ?? "";
-		assert.ok(status.includes("自动激活：ON"));
-		assert.ok(status.includes("(fallback 生效中)"));
+		assert.ok(status.includes("Auto-activate: ON"));
+		assert.ok(status.includes("(fallback active)"));
 	} finally {
 		delete process.env.PI_MODEL_FALLBACK_TEST_DIR;
 		await rm(dir, { recursive: true, force: true });

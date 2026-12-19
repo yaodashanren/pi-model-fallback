@@ -4,31 +4,91 @@ Pi 的模型回落（fallback）扩展：注册虚拟模型 `router/fallback`，
 
 ## 安装
 
-从 GitHub 安装为 Pi Package：
+### 前提
+
+- Pi 1.10 或更新版本。
+- Node.js >= 22.19.0（扩展使用原生 TypeScript，无需另外构建）。
+- 至少配置好一个模型 provider 的凭证（扩展只负责路由，不提供模型凭证）。
+
+### 方式一：从 GitHub 安装（推荐）
+
+在任意目录执行：
 
 ```bash
 pi install git:github.com/yaodashanren/pi-model-fallback
 ```
 
-从 npm 安装（发布到 npm 后可用）：
+可固定到某个分支、tag 或 commit：
+
+```bash
+pi install git:github.com/yaodashanren/pi-model-fallback@main
+pi install git:github.com/yaodashanren/pi-model-fallback@v0.1.0
+```
+
+安装会写入 Pi 的全局配置 `~/.pi/agent/settings.json` 的 `packages` 列表，之后每次启动 `pi` 都会自动加载。重启 Pi 后生效。
+
+### 方式二：从本地目录安装
+
+先获取代码（`git clone` 或直接复制整个项目目录），然后在项目根目录执行：
+
+```bash
+cd /path/to/pi-model-fallback
+pi install .
+```
+
+也可以指定绝对路径：
+
+```bash
+pi install /path/to/pi-model-fallback
+```
+
+> 注意：本地安装记录的是该目录的绝对路径，安装后不要删除或移动这个目录，否则 Pi 启动时会提示找不到该包。
+
+### 方式三：临时加载（不修改全局配置）
+
+每次启动时手动加载，适合试用：
+
+```bash
+pi -e /path/to/pi-model-fallback
+# 或直接加载入口文件
+pi -e /path/to/pi-model-fallback/model-fallback.ts
+```
+
+### 方式四：从 npm 安装（发布到 npm 后可用）
 
 ```bash
 pi install npm:pi-model-fallback
 ```
 
-临时加载：
+### 验证安装
 
-```bash
-pi -e npm:pi-model-fallback
+重启 `pi`（临时加载方式需带 `-e` 启动）后，在 Pi 中输入：
+
+```text
+/fallback status
 ```
 
-本地开发试用（在仓库根目录）：
+能看到当前回落链配置即说明扩展已加载；底部状态栏还会出现 `Current model: ...` 一行。
+
+非交互环境可检查虚拟模型是否注册：
 
 ```bash
-pi -e ./model-fallback.ts
+pi --list-models router
 ```
 
-> 需要 Pi 1.10+。扩展不打包 Pi 宿主依赖，`@earendil-works/pi-coding-agent` 与 `@earendil-works/pi-ai` 通过 `peerDependencies` 由 Pi 提供。
+输出中应包含 `router/fallback`。
+
+### 管理已安装的包
+
+```bash
+pi list                                  # 查看已安装的 Pi Package
+pi update --extensions                   # 更新已安装的包
+pi remove git:github.com/yaodashanren/pi-model-fallback   # 卸载
+```
+
+### 首次配置
+
+安装并重启后，在 Pi 中执行 `/fallback` 打开菜单设置主模型和备用模型，或直接运行 `/fallback use` 使用默认配置。配置文件保存在 `~/.pi/agent/model-fallback.json`，不会随安装自动从其他机器带过来。
 
 ## 启用
 

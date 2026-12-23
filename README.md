@@ -1,4 +1,4 @@
-# pi-model-fallback
+# @yaosu/pi-model-fallback
 
 Pi 的模型回落（fallback）扩展：注册虚拟模型 `router/fallback`，当主模型不可用或失败时按配置链自动切换到备用模型。
 
@@ -57,7 +57,7 @@ pi -e /path/to/pi-model-fallback/model-fallback.ts
 ### 方式四：从 npm 安装（发布到 npm 后可用）
 
 ```bash
-pi install npm:pi-model-fallback
+pi install npm:@yaosu/pi-model-fallback
 ```
 
 ### 验证安装

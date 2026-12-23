@@ -1,5 +1,5 @@
 {
-  "name": "pi-model-fallback",
+  "name": "@yaosu/pi-model-fallback",
   "version": "0.1.0",
   "description": "Fallback-chain model router for Pi",
   "type": "module",
@@ -20,6 +20,9 @@
     "node": ">=22.19.0"
   },
   "keywords": ["pi-package", "pi-extension", "model-fallback"],
+  "publishConfig": {
+    "access": "public"
+  },
   "files": ["model-fallback.ts", "fallback-core.ts", "README.md", "LICENSE", "CHANGELOG.md"],
   "pi": {
     "extensions": ["./model-fallback.ts"]

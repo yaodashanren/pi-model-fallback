@@ -37,6 +37,9 @@ const FULL_ID = `${PROVIDER}/${ID}`;
 const CONFIG_PATH = join(getAgentDir(), "model-fallback.json");
 
 let cfg: FallbackConfig = { ...DEFAULT_CONFIG, fallbacks: [...DEFAULT_CONFIG.fallbacks] };
+/** 会话级主模型覆盖（由 /model 选择产生），不写入全局配置 */
+let sessionPrimary: string | undefined;
+const SESSION_ENTRY_TYPE = "model-fallback";
 /** session_start 时刷新的可选模型列表，供命令补全 */
 let knownModelIds: string[] = [];
 /** 防止 pi.setModel() 触发的 model_select 再次自动切换 */
@@ -58,7 +61,7 @@ function refreshStatus(ctx: ExtensionContext): void {
 		return;
 	}
 	const virtual = isOurVirtualModel(ctx.model);
-	const active = virtual ? (lastRoutedKey ?? cfg.primary) : modelKey(ctx.model);
+	const active = virtual ? (lastRoutedKey ?? effectiveConfig().primary) : modelKey(ctx.model);
 	ctx.ui.setStatus(STATUS_KEY, formatStatus(active, virtual));
 }
 
@@ -85,6 +88,28 @@ async function saveConfig(): Promise<void> {
 	await writeFile(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
 }
 
+/** 当前会话生效的回落配置：仅在会话级覆盖存在时优先使用它 */
+function effectiveConfig(): FallbackConfig {
+	return sessionPrimary ? adoptPrimary(cfg, sessionPrimary) : cfg;
+}
+
+/** 从会话分支中恢复 /model 临时选择的主模型 */
+function readSessionPrimary(ctx: ExtensionContext): string | undefined {
+	const branch = ctx.sessionManager?.getBranch?.() ?? [];
+	let found: string | undefined;
+	for (const entry of branch) {
+		if (entry.type !== "custom" || entry.customType !== SESSION_ENTRY_TYPE) continue;
+		const primary = (entry.data as { primary?: unknown } | undefined)?.primary;
+		found = typeof primary === "string" && primary ? primary : undefined;
+	}
+	return found;
+}
+
+function setSessionPrimary(pi: ExtensionAPI, key: string | undefined): void {
+	sessionPrimary = key;
+	pi.appendEntry(SESSION_ENTRY_TYPE, key ? { primary: key } : {});
+}
+
 /** 把 "provider/model" 或唯一的裸 model id 解析成目录里的模型 */
 function resolveModel(registry: ExtensionContext["modelRegistry"], spec: string): AnyModel | undefined {
 	const trimmed = spec.trim();
@@ -107,11 +132,12 @@ function describe(registry: ExtensionContext["modelRegistry"], spec: string): st
 
 function statusText(ctx: ExtensionContext): string {
 	const registry = ctx.modelRegistry;
+	const active = effectiveConfig();
 	const lines = [`Fallback chain (triesPerModel=${cfg.triesPerModel})`];
 	lines.push(`Auto-activate: ${cfg.autoActivate ? "ON" : "OFF"}`);
-	lines.push(`  1. Primary   ${describe(registry, cfg.primary)}`);
-	if (cfg.fallbacks.length === 0) lines.push("  Fallback   (none)");
-	cfg.fallbacks.forEach((f, i) => lines.push(`  ${i + 2}. Fallback  ${describe(registry, f)}`));
+	lines.push(`  1. Primary   ${describe(registry, active.primary)}`);
+	if (active.fallbacks.length === 0) lines.push("  Fallback   (none)");
+	active.fallbacks.forEach((f, i) => lines.push(`  ${i + 2}. Fallback  ${describe(registry, f)}`));
 	const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "(none)";
 	const state = ctx.model ? (isOurVirtualModel(ctx.model) ? " (fallback active)" : " (fallback inactive)") : "";
 	lines.push(`Current session model: ${current}${state}`);
@@ -141,9 +167,8 @@ async function maybeActivateVirtual(
 		return false;
 	}
 	if (opts.adoptPrimary && target) {
-		cfg = adoptPrimary(cfg, modelKey(target));
 		lastRoutedKey = undefined;
-		await saveConfig();
+		setSessionPrimary(pi, modelKey(target));
 	}
 	const level = pi.getThinkingLevel();
 	let ok = false;
@@ -188,10 +213,11 @@ function availableModelIds(ctx: ExtensionContext): string[] {
 	return ctx.modelRegistry.getAvailable().map(modelKey).sort();
 }
 
-async function setPrimaryInConfig(ctx: ExtensionContext, key: string): Promise<void> {
+async function setPrimaryInConfig(pi: ExtensionAPI, ctx: ExtensionContext, key: string): Promise<void> {
 	cfg.primary = key;
 	cfg.fallbacks = cfg.fallbacks.filter((f) => f !== key);
 	lastRoutedKey = undefined;
+	if (sessionPrimary) setSessionPrimary(pi, undefined);
 	await saveConfig();
 	refreshStatus(ctx);
 	ctx.ui.notify(`Primary model set to ${cfg.primary}`, "info");
@@ -280,15 +306,16 @@ async function runFallbackMenu(pi: ExtensionAPI, ctx: ExtensionContext): Promise
 					ctx.ui.notify("No models with configured credentials are available", "error");
 					continue;
 				}
-				const picked = await ctx.ui.select(`Select primary model (current: ${cfg.primary})`, choices);
+				const picked = await ctx.ui.select(`Select primary model (current: ${effectiveConfig().primary})`, choices);
 				if (!picked) continue;
-				await setPrimaryInConfig(ctx, picked);
+				await setPrimaryInConfig(pi, ctx, picked);
 				continue;
 			}
 
 			case MENU_ADD: {
+				const active = effectiveConfig();
 				const choices = availableModelIds(ctx).filter(
-					(id) => id !== cfg.primary && !cfg.fallbacks.includes(id),
+					(id) => id !== active.primary && !active.fallbacks.includes(id),
 				);
 				if (choices.length === 0) {
 					ctx.ui.notify("No other models with configured credentials are available to add", "warning");
@@ -357,6 +384,7 @@ async function runFallbackMenu(pi: ExtensionAPI, ctx: ExtensionContext): Promise
 				if (!ok) continue;
 				cfg = normalizeConfig(DEFAULT_CONFIG);
 				lastRoutedKey = undefined;
+				if (sessionPrimary) setSessionPrimary(pi, undefined);
 				await saveConfig();
 				refreshStatus(ctx);
 				ctx.ui.notify(`Default fallback chain restored:\n${statusText(ctx)}`, "info");
@@ -376,7 +404,8 @@ export default async function (pi: ExtensionAPI) {
 		thinkingLevels: ["off", "minimal", "low", "medium", "high"] as ModelThinkingLevel[],
 		route(request, ctx) {
 			const registry = ctx.modelRegistry;
-			const resolved = chainOf(cfg)
+			const active = effectiveConfig();
+			const resolved = chainOf(active)
 				.map((spec) => resolveModel(registry, spec))
 				.filter((m): m is AnyModel => !!m);
 			const usable = resolved.filter((m) => registry.hasConfiguredAuth(m));
@@ -420,7 +449,7 @@ export default async function (pi: ExtensionAPI) {
 				const key = modelKey(failed);
 				attempts[key] = (attempts[key] ?? 0) + 1;
 			}
-			const next = candidates.find((m) => (attempts[modelKey(m)] ?? 0) < cfg.triesPerModel);
+			const next = candidates.find((m) => (attempts[modelKey(m)] ?? 0) < active.triesPerModel);
 			if (next) return pick(next, { attempts });
 			// 一轮都试过了：重置计数，再从头来
 			attempts = {};
@@ -428,8 +457,9 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		await loadConfig();
+		sessionPrimary = event?.reason === "new" ? undefined : readSessionPrimary(ctx);
 		lastRoutedKey = undefined;
 		knownModelIds = ctx.modelRegistry
 			.getAvailable()
@@ -502,7 +532,8 @@ export default async function (pi: ExtensionAPI) {
 			return items.length > 0 ? items : null;
 		},
 		handler: async (args, ctx) => {
-			await loadConfig();
+		await loadConfig();
+		sessionPrimary = readSessionPrimary(ctx);
 			refreshStatus(ctx);
 			const input = args.trim();
 			if (!input) {
@@ -532,7 +563,7 @@ export default async function (pi: ExtensionAPI) {
 						ctx.ui.notify(`Model ${spec} not found; run /fallback status to see current configuration`, "error");
 						return;
 					}
-					await setPrimaryInConfig(ctx, modelKey(model));
+					await setPrimaryInConfig(pi, ctx, modelKey(model));
 					return;
 				}
 
@@ -548,7 +579,8 @@ export default async function (pi: ExtensionAPI) {
 						return;
 					}
 					const key = modelKey(model);
-					if (key === cfg.primary || cfg.fallbacks.includes(key)) {
+					const active = effectiveConfig();
+					if (key === active.primary || active.fallbacks.includes(key)) {
 						ctx.ui.notify(`${key} is already in the fallback chain`, "info");
 						return;
 					}
@@ -599,11 +631,13 @@ export default async function (pi: ExtensionAPI) {
 					);
 					if (!picked) return;
 					if (target === "add") {
-						if (picked !== cfg.primary && !cfg.fallbacks.includes(picked)) cfg.fallbacks.push(picked);
+						const active = effectiveConfig();
+						if (picked !== active.primary && !active.fallbacks.includes(picked)) cfg.fallbacks.push(picked);
 					} else {
 						cfg.primary = picked;
 						cfg.fallbacks = cfg.fallbacks.filter((f) => f !== picked);
 						lastRoutedKey = undefined;
+						if (sessionPrimary) setSessionPrimary(pi, undefined);
 					}
 					await saveConfig();
 					refreshStatus(ctx);
@@ -641,6 +675,7 @@ export default async function (pi: ExtensionAPI) {
 				case "reset": {
 					cfg = normalizeConfig(DEFAULT_CONFIG);
 					lastRoutedKey = undefined;
+					if (sessionPrimary) setSessionPrimary(pi, undefined);
 					await saveConfig();
 					refreshStatus(ctx);
 					ctx.ui.notify(`Default fallback chain restored:\n${statusText(ctx)}`, "info");

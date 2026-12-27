@@ -42,9 +42,15 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 	const setModelCalls: string[] = [];
 	const notifications: Array<{ message: string; level: string }> = [];
 	const statusCalls: Array<{ key: string; text: string | undefined }> = [];
+	let sessionEntries: any[] = [];
 
 	const ctx: any = {
 		hasUI: true,
+		sessionManager: {
+			getBranch() {
+				return sessionEntries;
+			},
+		},
 		get model() {
 			return currentModel;
 		},
@@ -85,6 +91,9 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 			return "medium";
 		},
 		setThinkingLevel() {},
+			appendEntry(customType: string, data?: unknown) {
+			sessionEntries.push({ type: "custom", customType, data });
+		},
 		async setModel(model: AnyModel) {
 			setModelCalls.push(`${model.provider}/${model.id}`);
 			const previousModel = currentModel;
@@ -117,7 +126,7 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		assert.equal((await readConfig()).primary, "p/primary");
 		assert.equal(statusCalls.at(-1)?.text, "Current model: p/primary (fallback active)");
 
-		// /model selecting a physical model -> adopt as primary and switch back once
+		// /model selecting a physical model -> session-only primary, config file unchanged
 		currentModel = physicalNew;
 		const callsBefore = setModelCalls.length;
 		await onModelSelect(
@@ -126,9 +135,22 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		);
 		assert.equal(currentModel, virtual);
 		assert.equal(setModelCalls.length, callsBefore + 1);
-		const adopted = await readConfig();
-		assert.equal(adopted.primary, "p/new");
-		assert.deepEqual(adopted.fallbacks, ["p/backup"]);
+		const afterSelect = await readConfig();
+		assert.equal(afterSelect.primary, "p/primary");
+		assert.deepEqual(afterSelect.fallbacks, ["p/backup"]);
+		assert.equal(sessionEntries.at(-1)?.customType, "model-fallback");
+		assert.equal(sessionEntries.at(-1)?.data?.primary, "p/new");
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/new (fallback active)");
+
+		// New session (empty branch) restores the default primary from config
+		const savedEntries = sessionEntries;
+		sessionEntries = [];
+		await onSessionStart({ type: "session_start", reason: "new" }, ctx);
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/primary (fallback active)");
+
+		// Resuming the session restores the session-scoped /model selection
+		sessionEntries = savedEntries;
+		await onSessionStart({ type: "session_start", reason: "resume" }, ctx);
 		assert.equal(statusCalls.at(-1)?.text, "Current model: p/new (fallback active)");
 
 		// Ctrl+P cycle -> stay on physical model, no switch
@@ -154,13 +176,13 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		);
 		assert.equal(currentModel, physicalPrimary);
 		assert.equal(setModelCalls.length, callsBeforeOff);
-		assert.equal((await readConfig()).primary, "p/new");
+		assert.equal((await readConfig()).primary, "p/primary");
 
 		// /fallback auto ON is case-insensitive and re-enables from physical model
 		await command.handler("auto ON", ctx);
 		assert.equal((await readConfig()).autoActivate, true);
 		assert.equal(currentModel, virtual);
-		assert.equal((await readConfig()).primary, "p/new");
+		assert.equal((await readConfig()).primary, "p/primary");
 
 		// /fallback status reports auto state and active router
 		await command.handler("status", ctx);
@@ -189,6 +211,16 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		);
 		assert.equal(`${userTurn.model.provider}/${userTurn.model.id}`, "p/new");
 		assert.equal(statusCalls.at(-1)?.text, "Current model: p/new (fallback active)");
+
+		// Explicit /fallback primary persists the choice and clears the session override
+		await command.handler("primary p/backup", ctx);
+		assert.equal((await readConfig()).primary, "p/backup");
+		sessionEntries = [{ type: "custom", customType: "model-fallback", data: {} }];
+		const explicitTurn = virtualConfig.route(
+			{ reason: "user", thinkingLevel: "medium" },
+			{ modelRegistry: ctx.modelRegistry },
+		);
+		assert.equal(`${explicitTurn.model.provider}/${explicitTurn.model.id}`, "p/backup");
 	} finally {
 		delete process.env.PI_MODEL_FALLBACK_TEST_DIR;
 		await rm(dir, { recursive: true, force: true });

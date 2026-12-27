@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.1] - 2026-12-27
+
+- 调整 `/model` 选择物理模型的行为：不再写入全局 `model-fallback.json` 的 `primary`，改为记录在当前会话日志中的会话级主模型；恢复该会话时保留该选择，新开会话则回到配置中的默认 `primary`。显式 `/fallback primary` 仍会持久化配置并清除会话级选择。
+
 ## [0.1.0] - 2026-12-18
 
 - 新增 `router/fallback` 虚拟模型：按 `primary -> fallbacks...` 回落，支持每模型重试次数、工具续写沿用成功模型以保住 prompt cache。

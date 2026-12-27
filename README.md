@@ -22,7 +22,7 @@ pi install git:github.com/yaodashanren/pi-model-fallback
 
 ```bash
 pi install git:github.com/yaodashanren/pi-model-fallback@main
-pi install git:github.com/yaodashanren/pi-model-fallback@v0.1.0
+pi install git:github.com/yaodashanren/pi-model-fallback@v0.1.1
 ```
 
 安装会写入 Pi 的全局配置 `~/.pi/agent/settings.json` 的 `packages` 列表，之后每次启动 `pi` 都会自动加载。重启 Pi 后生效。
@@ -94,10 +94,12 @@ pi remove git:github.com/yaodashanren/pi-model-fallback   # 卸载
 
 - 手动启用：`/fallback use`，当前会话切到 `router/fallback`。
 - 新会话默认：`/fallback default`，写入 Pi 的 `settings.json`（修改前备份为 `settings.json.bak-model-fallback`）。
-- 自动激活（默认开启）：在 `/model` 选择物理模型后，自动把它设为主模型并切回 `router/fallback`；新会话若当前不是虚拟模型也会自动切换。
+- 自动激活（默认开启）：在 `/model` 选择物理模型后，自动切回 `router/fallback`，并把该模型作为**仅当前会话生效**的主模型（优先于配置中的 `primary`）；新会话若当前不是虚拟模型也会自动切换。
 - 关闭自动激活：`/fallback auto off`。关闭后选择物理模型不会被切走，配置保持在 `model-fallback.json`。
 
 > 注意：自动激活开启时，重启或恢复会话若当前是物理模型，也会被自动切回 `router/fallback`。若希望保留物理模型，请先执行 `/fallback auto off`。
+>
+> `/model` 的临时选择只记录在当前会话中：恢复该会话会保留，新开会话则回到配置中的 `primary`；需要永久修改主模型请用 `/fallback primary`。
 
 `Ctrl+P` 循环切换物理模型时不会强制切回虚拟模型（避免在物理模型间循环卡死），仅提示可用 `/fallback use` 重新启用。
 
@@ -130,7 +132,7 @@ pi remove git:github.com/yaodashanren/pi-model-fallback   # 卸载
 - `triesPerModel`：同一模型最多尝试次数（默认 `1`，首次失败即换下一个）。
 - `autoActivate`：是否在选择物理模型/会话启动时自动切到虚拟模型（缺省 `true`）。
 
-通过在 `/model` 中选择某个物理模型触发自动激活时，该模型会成为 `primary` 并从 `fallbacks` 中移除（会话启动时的自动切换不会改写配置）。
+通过在 `/model` 中选择某个物理模型触发自动激活时，该模型仅作为当前会话的主模型（从 `fallbacks` 中屏蔽并优先路由），不会写入配置文件；会话恢复时沿用该选择，新会话回到配置的 `primary`。永久修改主模型请使用 `/fallback primary`（或菜单中的 `Set primary model…`），它会写入配置并清除会话级选择。
 
 ## 命令
 
@@ -164,7 +166,7 @@ pi remove git:github.com/yaodashanren/pi-model-fallback   # 卸载
 - 自动切换失败（缺少凭证或虚拟模型未注册）：会收到错误通知；此时可先配置 provider 凭证再执行 `/fallback use`。
 - 底部状态栏模型名不更新：确认当前 Pi 为交互界面，且扩展已随会话加载；状态栏 key 为 `model-fallback`。
 - 如果希望 `/model` 选择物理模型时不被切走，执行 `/fallback auto off`。
-- `session_start` 自动切换不会把当前物理模型写入配置；只有 `/model` 手动选择物理模型才会更新 `primary`。
+- `session_start` 自动切换不会把当前物理模型写入配置；`/model` 手动选择物理模型也不会写 `model-fallback.json`，只在当前会话日志中记录临时主模型，仅对该会话（含恢复后）生效。
 
 ## 作者
 

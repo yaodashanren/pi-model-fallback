@@ -132,7 +132,7 @@ pi remove git:github.com/yaodashanren/pi-model-fallback   # 卸载
 - `triesPerModel`：同一模型最多尝试次数（默认 `1`，首次失败即换下一个）。
 - `autoActivate`：是否在选择物理模型/会话启动时自动切到虚拟模型（缺省 `true`）。
 
-通过在 `/model` 中选择某个物理模型触发自动激活时，该模型仅作为当前会话的主模型（从 `fallbacks` 中屏蔽并优先路由），不会写入配置文件；会话恢复时沿用该选择，新会话回到配置的 `primary`。永久修改主模型请使用 `/fallback primary`（或菜单中的 `Set primary model…`），它会写入配置并清除会话级选择。
+通过在 `/model` 中选择某个物理模型触发自动激活时，该模型仅作为当前会话的主模型（从 `fallbacks` 中移除重复项并优先路由，配置原 `primary` 保留在备用链末尾），不会写入配置文件；会话恢复时沿用该选择，新会话回到配置的 `primary`。永久修改主模型请使用 `/fallback primary`（或菜单中的 `Set primary model…`），它会写入配置并清除会话级选择。
 
 ## 命令
 
@@ -157,6 +157,7 @@ pi remove git:github.com/yaodashanren/pi-model-fallback   # 卸载
 - 新用户消息：清空计数，从主模型开始（优先带凭证的候选；本机没有任何配置模型时退回上一个成功模型或首个可用模型）。
 - 工具续写（continuation）：沿用上一轮成功的模型，保住 prompt cache。
 - 自动重试（retry）：同一模型失败达到 `triesPerModel` 后切换到下一个候选，一轮试完从头开始。
+- 非自动重试错误（例如 401/403、API key 过期等 Pi 不会自动重试的错误）：扩展在 `agent_before_settle` 捕获失败并请求一次内部续写，按同样规则切换到下一个候选；整条回落链都失败后通知用户并停止，不会无限循环。
 - 压缩摘要等 direct 请求：优先主模型，无凭证时退回上一个成功模型。
 
 ## 前提与故障排查

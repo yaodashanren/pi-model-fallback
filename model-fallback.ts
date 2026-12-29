@@ -25,6 +25,8 @@ import {
 	adoptPrimary,
 	modelSelectAction,
 	shouldActivateOnStart,
+	recordFailure,
+	nextCandidateKey,
 	type FallbackConfig,
 } from "./fallback-core.ts";
 
@@ -48,6 +50,14 @@ let switchingToVirtual = false;
 const STATUS_KEY = "model-fallback";
 let lastRoutedKey: string | undefined;
 let lastUi: ExtensionContext["ui"] | undefined;
+/** 当前会话最近一次路由状态（失败计数） */
+let routerAttempts: Record<string, number> = {};
+/** Pi 自动重试是否已经介入过最近一轮运行 */
+let sawAutoRetry = false;
+/** 最近一次助手错误（用于在 Pi 不自动重试时主动回落） */
+let runError: { failedKey: string; errorMessage: string } | undefined;
+/** agent_before_settle 请求续写后，下一次 route 应立即采用的候选与计数 */
+let pendingRecovery: { key: string; attempts: Record<string, number> } | undefined;
 
 function formatStatus(model: string, virtual: boolean): string {
 	return `Current model: ${model}${virtual ? " (fallback active)" : ""}`;
@@ -152,6 +162,24 @@ interface RouterState {
 /** 从当前会话模型是否就是我们注册的虚拟模型 */
 const isOurVirtualModel = (model: { provider: string; id: string } | undefined) =>
 	!!model && model.provider === PROVIDER && model.id === ID;
+
+/** 解析并筛选可路由的物理候选模型，route() 与非重试错误回落共用 */
+function resolveCandidates(
+	registry: ExtensionContext["modelRegistry"],
+	active: FallbackConfig,
+	previousModel: AnyModel | undefined,
+): AnyModel[] {
+	const resolved = chainOf(active)
+		.map((spec) => resolveModel(registry, spec))
+		.filter((m): m is AnyModel => !!m);
+	const usable = resolved.filter((m) => registry.hasConfiguredAuth(m));
+	// 端口迁移友好：本机没有配置里的任何模型时，退回上一个成功模型或第一个可用模型
+	return usable.length > 0
+		? usable
+		: resolved.length > 0
+			? resolved
+			: [previousModel, registry.getAvailable()[0]].filter((m): m is AnyModel => !!m);
+}
 
 async function maybeActivateVirtual(
 	pi: ExtensionAPI,
@@ -405,21 +433,13 @@ export default async function (pi: ExtensionAPI) {
 		route(request, ctx) {
 			const registry = ctx.modelRegistry;
 			const active = effectiveConfig();
-			const resolved = chainOf(active)
-				.map((spec) => resolveModel(registry, spec))
-				.filter((m): m is AnyModel => !!m);
-			const usable = resolved.filter((m) => registry.hasConfiguredAuth(m));
-			// 端口迁移友好：本机没有配置里的任何模型时，退回上一个成功模型或第一个可用模型
-			const candidates =
-				usable.length > 0
-					? usable
-					: resolved.length > 0
-						? resolved
-						: [request.previous?.model, registry.getAvailable()[0]].filter(
-								(m): m is AnyModel => !!m,
-							);
+			const candidates = resolveCandidates(registry, active, request.previous?.model);
 			const primary = candidates[0];
 			const previous = request.previous?.model;
+
+			if (request.reason !== "direct") {
+				routerAttempts = { ...(request.state?.attempts ?? {}) };
+			}
 
 			const pick = (model: AnyModel | undefined, state?: RouterState) => {
 				if (!model) throw new Error("No available models: check /fallback configuration and provider credentials");
@@ -427,8 +447,24 @@ export default async function (pi: ExtensionAPI) {
 				return { model, thinkingLevel: request.thinkingLevel, ...(state ? { state } : {}) };
 			};
 
+			// 上一轮因非自动重试错误结束，agent_before_settle 已请求续写：直接切到选定候选
+			if (request.reason !== "direct" && pendingRecovery) {
+				const recovery = pendingRecovery;
+				pendingRecovery = undefined;
+				const target = candidates.find((m) => modelKey(m) === recovery.key);
+				if (target) {
+					routerAttempts = { ...recovery.attempts };
+					sawAutoRetry = false;
+					return pick(target, { attempts: routerAttempts });
+				}
+			}
+
 			// 新一轮用户消息：清空计数，从主模型开始
 			if (request.reason === "user") {
+				pendingRecovery = undefined;
+				sawAutoRetry = false;
+				runError = undefined;
+				routerAttempts = {};
 				return pick(primary, { attempts: {} });
 			}
 
@@ -442,25 +478,100 @@ export default async function (pi: ExtensionAPI) {
 				return pick(previous ?? primary, { attempts: { ...(request.state?.attempts ?? {}) } });
 			}
 
-			// 重试：累加失败计数，找第一个还没用满次数的候选
-			let attempts: Record<string, number> = { ...(request.state?.attempts ?? {}) };
-			const failed = request.failed?.model;
-			if (failed) {
-				const key = modelKey(failed);
-				attempts[key] = (attempts[key] ?? 0) + 1;
+			// 自动重试：由 Pi 自身重试机制驱动，累加失败计数并切换候选
+			sawAutoRetry = true;
+			const attempts = recordFailure(routerAttempts, request.failed ? modelKey(request.failed.model) : undefined);
+			const nextKey = nextCandidateKey(candidates.map(modelKey), attempts, active.triesPerModel);
+			const next = nextKey ? candidates.find((m) => modelKey(m) === nextKey) : undefined;
+			if (next) {
+				routerAttempts = attempts;
+				return pick(next, { attempts });
 			}
-			const next = candidates.find((m) => (attempts[modelKey(m)] ?? 0) < active.triesPerModel);
-			if (next) return pick(next, { attempts });
 			// 一轮都试过了：重置计数，再从头来
-			attempts = {};
-			return pick(primary, { attempts });
+			routerAttempts = {};
+			return pick(primary, { attempts: {} });
 		},
+	});
+
+	pi.on("message_end", async (event, ctx) => {
+		const message = event.message as {
+			role?: string;
+			provider?: string;
+			model?: string;
+			stopReason?: string;
+			errorMessage?: string;
+		};
+		if (message?.role !== "assistant") return;
+		if (message.stopReason === "error") {
+			const key = `${message.provider}/${message.model}`;
+			if (isOurVirtualModel(ctx.model) && (!lastRoutedKey || lastRoutedKey === key)) {
+				runError = { failedKey: key, errorMessage: message.errorMessage ?? "" };
+			}
+			return;
+		}
+		if (message.stopReason) runError = undefined;
+	});
+
+	pi.on("agent_before_settle", async (event, ctx) => {
+		const autoRetried = sawAutoRetry;
+		sawAutoRetry = false;
+		const failure = runError;
+		runError = undefined;
+		// Pi 的自动重试路径已经处理过本轮失败；由自动重试内的 route 决定回落
+		if (autoRetried || !failure) return;
+		if (!isOurVirtualModel(ctx.model)) return;
+		if (event.outcome && event.outcome !== "error") return;
+
+		const active = effectiveConfig();
+		const registry = ctx.modelRegistry;
+		const previousFailed = resolveModel(registry, failure.failedKey);
+		const candidates = resolveCandidates(registry, active, previousFailed);
+		if (candidates.length === 0) return;
+		const attempts = recordFailure(routerAttempts, failure.failedKey);
+		const nextKey = nextCandidateKey(candidates.map(modelKey), attempts, active.triesPerModel);
+		routerAttempts = attempts;
+		if (!nextKey) {
+			const detail = failure.errorMessage ? `: ${failure.errorMessage}` : "";
+			ctx.ui.notify(`All fallback models failed (last: ${failure.failedKey}${detail})`, "error");
+			return;
+		}
+		const target = candidates.find((m) => modelKey(m) === nextKey);
+		if (!target) return;
+		pendingRecovery = { key: nextKey, attempts };
+		ctx.ui.notify(
+			nextKey === failure.failedKey
+				? `Model ${failure.failedKey} failed; retrying (${attempts[nextKey]}/${active.triesPerModel})`
+				: `Model ${failure.failedKey} failed; falling back to ${nextKey}`,
+			"warning",
+		);
+		return {
+			entries: [
+				...(event.entries ?? []),
+				{
+					type: "custom_message" as const,
+					customType: "model-fallback-retry",
+					content: "The previous model request failed. Continue and answer the most recent user request.",
+					display: false,
+				},
+			],
+			continue: true,
+		};
+	});
+
+	pi.on("agent_settled", async () => {
+		sawAutoRetry = false;
+		runError = undefined;
+		pendingRecovery = undefined;
 	});
 
 	pi.on("session_start", async (event, ctx) => {
 		await loadConfig();
 		sessionPrimary = event?.reason === "new" ? undefined : readSessionPrimary(ctx);
 		lastRoutedKey = undefined;
+		routerAttempts = {};
+		sawAutoRetry = false;
+		runError = undefined;
+		pendingRecovery = undefined;
 		knownModelIds = ctx.modelRegistry
 			.getAvailable()
 			.map((m) => modelKey(m))

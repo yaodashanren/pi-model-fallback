@@ -40,11 +40,35 @@ export function chainOf(config: FallbackConfig): string[] {
 }
 
 export function adoptPrimary(config: FallbackConfig, key: string): FallbackConfig {
+	// 会话级主模型取代原 primary 时，把原 primary 保留在备用链末尾，避免它被丢掉。
+	const fallbacks = config.fallbacks.filter((f) => f !== key);
+	if (config.primary && config.primary !== key && !fallbacks.includes(config.primary)) {
+		fallbacks.push(config.primary);
+	}
 	return {
 		...config,
 		primary: key,
-		fallbacks: config.fallbacks.filter((f) => f !== key),
+		fallbacks,
 	};
+}
+
+/** 记录一次失败：把 failedKey 的尝试次数加一并返回新的计数表（不修改入参）。 */
+export function recordFailure(
+	attempts: Record<string, number> | undefined,
+	failedKey: string | undefined,
+): Record<string, number> {
+	const next = { ...(attempts ?? {}) };
+	if (failedKey) next[failedKey] = (next[failedKey] ?? 0) + 1;
+	return next;
+}
+
+/** 按顺序找第一个失败次数还没达到 triesPerModel 的候选模型。 */
+export function nextCandidateKey(
+	chain: readonly string[],
+	attempts: Record<string, number>,
+	triesPerModel: number,
+): string | undefined {
+	return chain.find((key) => (attempts[key] ?? 0) < triesPerModel);
 }
 
 export type ModelSelectAction = "none" | "adopt-and-activate";

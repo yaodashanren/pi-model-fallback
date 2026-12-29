@@ -8,6 +8,8 @@ import {
   adoptPrimary,
   modelSelectAction,
   shouldActivateOnStart,
+  recordFailure,
+  nextCandidateKey,
 } from "../fallback-core.ts";
 
 test("normalizeConfig defaults autoActivate to true and keeps explicit false", () => {
@@ -27,13 +29,30 @@ test("modelKey and chainOf deduplicate primary against fallbacks", () => {
   assert.deepEqual(chain, ["a/b", "c/d", "e/f"]);
 });
 
-test("adoptPrimary replaces primary, removes it from fallbacks, and does not mutate input", () => {
+test("adoptPrimary replaces primary, removes it from fallbacks, keeps old primary, and does not mutate input", () => {
   const input = { ...DEFAULT_CONFIG, primary: "a/b", fallbacks: ["c/d", "e/f"] };
   const next = adoptPrimary(input, "e/f");
   assert.equal(next.primary, "e/f");
-  assert.deepEqual(next.fallbacks, ["c/d"]);
+  assert.deepEqual(next.fallbacks, ["c/d", "a/b"]);
   assert.equal(input.primary, "a/b");
   assert.deepEqual(input.fallbacks, ["c/d", "e/f"]);
+
+  const fresh = adoptPrimary(input, "g/h");
+  assert.equal(fresh.primary, "g/h");
+  assert.deepEqual(fresh.fallbacks, ["c/d", "e/f", "a/b"]);
+});
+
+test("failure accounting and candidate selection respect triesPerModel", () => {
+  const chain = ["a/b", "c/d", "e/f"];
+  const first = recordFailure({}, "a/b");
+  assert.deepEqual(first, { "a/b": 1 });
+  assert.equal(nextCandidateKey(chain, first, 1), "c/d");
+  assert.equal(nextCandidateKey(chain, first, 2), "a/b");
+  const exhausted = recordFailure({ ...first, "c/d": 1, "e/f": 1 }, "a/b");
+  assert.equal(nextCandidateKey(chain, exhausted, 1), undefined);
+  const original = { attempts: {} };
+  recordFailure(undefined, "a/b");
+  assert.deepEqual(original, { attempts: {} });
 });
 
 test("modelSelectAction handles set, cycle, recursion, virtual selection, and auto off", () => {

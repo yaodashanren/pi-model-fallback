@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.3] - 2027-01-01
+
+- 明确新会话启动时的会话级主模型规则：当 Pi 起始模型为物理模型（`settings.json` 的 `defaultModel` 或 `--model`）时，自动激活会把它作为本会话主模型并切到 `router/fallback`，不再忽略刚保存的默认模型而退回配置 `primary`；起始模型已是 `router/fallback` 时仍使用配置 `primary`。会话主模型仅记录在会话日志中，不改写 `model-fallback.json` 的全局 `primary`。
+
 ## [0.1.2] - 2026-12-29
 
 - 修复非自动重试错误（例如 401/403、API key 过期）不会回落的问题：扩展监听 `message_end` 捕获助手错误，并在 `agent_before_settle` 请求一次内部续写，直接切换到回落链中的下一个候选模型；整条链都失败后停止并提示，不再静默结束。

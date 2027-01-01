@@ -564,9 +564,9 @@ export default async function (pi: ExtensionAPI) {
 		pendingRecovery = undefined;
 	});
 
-	pi.on("session_start", async (event, ctx) => {
+	pi.on("session_start", async (_event, ctx) => {
 		await loadConfig();
-		sessionPrimary = event?.reason === "new" ? undefined : readSessionPrimary(ctx);
+		sessionPrimary = readSessionPrimary(ctx);
 		lastRoutedKey = undefined;
 		routerAttempts = {};
 		sawAutoRetry = false;
@@ -581,7 +581,8 @@ export default async function (pi: ExtensionAPI) {
 		}
 		const currentKey = ctx.model ? modelKey(ctx.model) : undefined;
 		if (shouldActivateOnStart(cfg.autoActivate, currentKey, FULL_ID)) {
-			await maybeActivateVirtual(pi, ctx, { adoptPrimary: false });
+			// 以 Pi 起始物理模型（settings.json 默认模型或 --model）作为本会话主模型，不写全局配置
+			await maybeActivateVirtual(pi, ctx, { adoptPrimary: true, selectedModel: ctx.model });
 		}
 		refreshStatus(ctx);
 	});

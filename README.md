@@ -167,7 +167,9 @@ pi remove git:github.com/yaodashanren/pi-model-fallback   # 卸载
 - 自动切换失败（缺少凭证或虚拟模型未注册）：会收到错误通知；此时可先配置 provider 凭证再执行 `/fallback use`。
 - 底部状态栏模型名不更新：确认当前 Pi 为交互界面，且扩展已随会话加载；状态栏 key 为 `model-fallback`。
 - 如果希望 `/model` 选择物理模型时不被切走，执行 `/fallback auto off`。
-- `session_start` 自动切换不会把当前物理模型写入配置；`/model` 手动选择物理模型也不会写 `model-fallback.json`，只在当前会话日志中记录临时主模型，仅对该会话（含恢复后）生效。
+- `session_start` 自动激活与 `/model` 手动选择物理模型都不会改写 `model-fallback.json` 的全局 `primary`，只在当前会话日志中记录会话级主模型，对该会话（含恢复后）生效。
+- 新会话启动时的主模型规则（`autoActivate: true`）：若 Pi 起始模型是某个物理模型（来自 `settings.json` 的 `defaultModel` 或 `--model`），扩展会把它作为本会话主模型再切到 `router/fallback`；若起始模型本身已是 `router/fallback`（例如用过 `/fallback default`），则使用 `model-fallback.json` 里的 `primary`。
+- 注意：`/model` 选择器里的“保存默认”（`Ctrl+S`）会改写共享的 `settings.json`（Pi 本体行为），影响所有新会话；只想改当前会话请直接回车，或全局改 fallback 主模型用 `/fallback primary`。
 
 ## 作者
 

@@ -120,11 +120,22 @@ test("auto-activation wiring: session_start, /model adopt, cycle, auto off/on", 
 		assert.ok(onModelSelect);
 		assert.ok(onSessionStart);
 
-		// session_start: physical model -> switch to virtual, but do not rewrite primary
+		// session_start: Pi's initial physical model (e.g. settings.json defaultModel) becomes session primary,
+		// without rewriting model-fallback.json
 		await onSessionStart({ type: "session_start", reason: "startup" }, ctx);
 		assert.equal(currentModel, virtual);
 		assert.equal((await readConfig()).primary, "p/primary");
+		assert.equal(sessionEntries.at(-1)?.data?.primary, "p/backup");
+		assert.equal(statusCalls.at(-1)?.text, "Current model: p/backup (fallback active)");
+
+		// Fresh session whose startup model is already router/fallback -> uses config primary
+		currentModel = virtual;
+		sessionEntries = [];
+		await onSessionStart({ type: "session_start", reason: "new" }, ctx);
+		assert.equal(currentModel, virtual);
 		assert.equal(statusCalls.at(-1)?.text, "Current model: p/primary (fallback active)");
+		currentModel = physicalBackup;
+		sessionEntries = [];
 
 		// /model selecting a physical model -> session-only primary, config file unchanged
 		currentModel = physicalNew;

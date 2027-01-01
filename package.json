@@ -1,6 +1,6 @@
 {
   "name": "@yaosu/pi-model-fallback",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Fallback-chain model router for Pi",
   "type": "module",
   "license": "MIT",
